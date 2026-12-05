@@ -1,15 +1,8 @@
-"""
-Track Geometry — SVG parsing, position projection, track distance computation.
-
-Parses track SVGs to build a polyline with precomputed segment arrays for fast
-point projection. Used by TelemetryProcessor for S/F crossing detection and
-lap time prediction.
-
-No downsampling: full SVG resolution is kept for precise S/F detection.
-"""
+"""Track geometry."""
 
 from __future__ import annotations
 
+import json
 import logging
 import unicodedata
 from dataclasses import dataclass, field
@@ -32,27 +25,24 @@ CIRCUIT_NAME_MAP = {
     "Miami": "Miami_Gardens",
     "Yas_Island": "Yas_Marina",
     "Yas Island": "Yas_Marina",
-    # Location "Budapest" ≠ Circuit.ShortName "Hungaroring"; the client fetches
-    # the SVG by ShortName, so the asset is named Hungaroring.svg — map the
-    # server's Location lookup onto it so both sides resolve the same file.
     "Budapest": "Hungaroring",
 }
 
-LOCAL_WINDOW = 80  # Segments forward to search locally
+LOCAL_WINDOW = 80
 
 
 @dataclass
 class TrackGeometry:
-    points: list[tuple[float, float]]  # Full-resolution polyline
-    seg_starts: np.ndarray    # (N, 2)
-    seg_dirs: np.ndarray      # (N, 2)
-    seg_len_sq: np.ndarray    # (N,)
-    seg_len: np.ndarray       # (N,)
-    seg_cum_dist: np.ndarray  # (N,) cumulative distance at segment start
+    points: list[tuple[float, float]]
+    seg_starts: np.ndarray
+    seg_dirs: np.ndarray
+    seg_len_sq: np.ndarray
+    seg_len: np.ndarray
+    seg_cum_dist: np.ndarray
     total_dist: float
 
-    sf_offset: float          # cumDist of S/F line
-    lap_distance: float       # from SVG data-lap-distance
+    sf_offset: float
+    lap_distance: float
 
     corners: list[dict] = field(default_factory=list)
     first_corner_dist: float = 0.0
@@ -62,15 +52,23 @@ class TrackGeometry:
     prediction_dists: list[float] = field(default_factory=list)
 
 
+_PATH_COMMAND_ARGC = {
+    'M': 2, 'L': 2, 'H': 1, 'V': 1, 'C': 6, 'S': 4, 'Q': 4, 'T': 2, 'A': 7, 'Z': 0,
+}
+
+
 def parse_path_d(d_attr: str) -> list[tuple[float, float]]:
-    """Parse SVG path d attribute into list of (x, y) points."""
+    """Parse path d."""
     coords: list[tuple[float, float]] = []
     tokens = d_attr.strip().split()
     i = 0
     while i < len(tokens):
-        if tokens[i] in ('M', 'L'):
+        tok = tokens[i].upper()
+        if tok in ('M', 'L'):
             coords.append((float(tokens[i + 1]), float(tokens[i + 2])))
             i += 3
+        elif tok in _PATH_COMMAND_ARGC:
+            i += 1 + _PATH_COMMAND_ARGC[tok]
         else:
             try:
                 coords.append((float(tokens[i]), float(tokens[i + 1])))
@@ -88,7 +86,7 @@ def _project_brute(
     seg_len: np.ndarray,
     seg_cum_dist: np.ndarray,
 ) -> tuple[float, float, int]:
-    """Project single point against all segments. Returns (cum_dist, perp_dist_sq, best_idx)."""
+    """Project brute."""
     pt = np.array([px, py], dtype=np.float64)
     delta = pt - seg_starts
     dot = np.sum(delta * seg_dirs, axis=1)
@@ -109,11 +107,7 @@ def _np_project(
     cum_dist: np.ndarray,
     indices: np.ndarray | None = None,
 ) -> tuple[float, int, float]:
-    """Vectorized projection of a single point against segment arrays.
-
-    If indices is provided, projects against those segments only and returns
-    the original segment index.
-    """
+    """Np project."""
     pt = np.array([px, py], dtype=np.float64)
     if indices is not None:
         s = starts[indices]
@@ -152,12 +146,7 @@ def project_local(
     last_seg_idx: int | None,
     window: int = LOCAL_WINDOW,
 ) -> tuple[float, int, float]:
-    """Project point with local forward search from last known position.
-
-    Returns (cum_dist, seg_idx, perp_dist_sq).
-    Falls back to global search if no prior position or local match is poor.
-    Uses numpy vectorization for performance.
-    """
+    """Project local."""
     n_seg = len(geo.seg_starts)
 
     if last_seg_idx is not None:
@@ -172,7 +161,6 @@ def project_local(
         if dsq <= 10000:
             return cum, idx, dsq
 
-    # Global fallback
     return _np_project(
         x, y, geo.seg_starts, geo.seg_dirs,
         geo.seg_len_sq, geo.seg_len, geo.seg_cum_dist,
@@ -180,17 +168,24 @@ def project_local(
 
 
 def cum_dist_to_track_dist(cum_dist: float, geo: TrackGeometry) -> float:
-    """Convert raw cumulative distance to track distance (0 = S/F line)."""
+    """Cum dist to track dist."""
     return ((cum_dist - geo.sf_offset) % geo.total_dist + geo.total_dist) % geo.total_dist
 
 
+def _metadata_centreline(svg_path: Path) -> list[tuple[float, float]]:
+    try:
+        meta = json.loads((Path(svg_path).parent / "trackMetadata.json").read_text())
+    except (OSError, ValueError):
+        return []
+    return [(float(x), float(y)) for x, y in meta.get("centreline_points_pdf") or []]
+
+
 def parse_svg(svg_path: Path) -> TrackGeometry:
-    """Parse track SVG -> TrackGeometry with precomputed numpy arrays."""
+    """Parse svg."""
     tree = ElementTree.parse(svg_path)
     root = tree.getroot()
     ns = '{http://www.w3.org/2000/svg}'
 
-    # Parse sector paths in order
     sector_paths: dict[int, list[tuple[float, float]]] = {}
     for path_el in root.iter(f'{ns}path'):
         cls = path_el.get('class', '')
@@ -198,21 +193,27 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
         if cls == 'track' and sector_num:
             sector_paths[int(sector_num)] = parse_path_d(path_el.get('d', ''))
 
-    if not sector_paths:
-        raise ValueError(f"No track sector paths found in {svg_path}")
+    if sector_paths:
+        sorted_sectors = sorted(sector_paths.keys())
+        all_points: list[tuple[float, float]] = []
+        for sn in sorted_sectors:
+            pts = sector_paths[sn]
+            if all_points and pts:
+                last = all_points[-1]
+                if abs(pts[0][0] - last[0]) < 0.1 and abs(pts[0][1] - last[1]) < 0.1:
+                    pts = pts[1:]
+            all_points.extend(pts)
+    else:
+        all_points = []
+        for path_el in root.iter(f'{ns}path'):
+            if 'track-centerline' in (path_el.get('class') or '').split():
+                all_points = parse_path_d(path_el.get('d', ''))
+                break
+        if not all_points:
+            all_points = _metadata_centreline(svg_path)
+        if not all_points:
+            raise ValueError(f"No track sector paths found in {svg_path}")
 
-    # Concatenate sectors, deduplicating shared endpoints
-    sorted_sectors = sorted(sector_paths.keys())
-    all_points: list[tuple[float, float]] = []
-    for sn in sorted_sectors:
-        pts = sector_paths[sn]
-        if all_points and pts:
-            last = all_points[-1]
-            if abs(pts[0][0] - last[0]) < 0.1 and abs(pts[0][1] - last[1]) < 0.1:
-                pts = pts[1:]
-        all_points.extend(pts)
-
-    # Build numpy arrays (no downsampling)
     track_pts = np.array(all_points, dtype=np.float64)
     seg_starts = track_pts[:-1]
     seg_dirs = track_pts[1:] - seg_starts
@@ -232,7 +233,6 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
         lap_distance=0.0,
     )
 
-    # S/F line from SVG
     for g_el in root.iter(f'{ns}g'):
         if g_el.get('id') == 'start-finish':
             sf_x = float(g_el.get('data-track-x', '0'))
@@ -246,7 +246,6 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
             geo.sf_offset = cum
             break
 
-    # Corners
     corners: list[dict] = []
     for g_el in root.iter(f'{ns}g'):
         if g_el.get('id') == 'corners':
@@ -267,7 +266,6 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
         geo.first_corner_dist = geo.lap_distance * 0.1
         geo.last_corner_dist = geo.lap_distance * 0.9
 
-    # Marshal sector start distances for prediction update points (sector >= 3)
     pred_dists: list[float] = []
     for g_el in root.iter(f'{ns}g'):
         if g_el.get('id') == 'marshal-sectors':
@@ -282,13 +280,11 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
     pred_dists.sort()
     geo.prediction_dists = pred_dists
 
-    # Sector start distances (% of total)
     sector_boundaries: list[dict] = []
     cum = 0.0
-    for sn in sorted_sectors:
+    for sn in (sorted_sectors if sector_paths else []):
         pts = sector_paths[sn]
         start_pct = (cum / total_dist * 100) if total_dist > 0 else 0.0
-        # Compute sector length
         sector_len = 0.0
         for j in range(len(pts) - 1):
             dx = pts[j + 1][0] - pts[j][0]
@@ -314,7 +310,7 @@ def parse_svg(svg_path: Path) -> TrackGeometry:
 
 
 def normalize_location(name: str) -> str:
-    """Normalize circuit location name for SVG filename lookup."""
+    """Normalize location."""
     if name in CIRCUIT_NAME_MAP:
         return CIRCUIT_NAME_MAP[name]
     normalized = unicodedata.normalize('NFD', name)
@@ -323,7 +319,7 @@ def normalize_location(name: str) -> str:
 
 
 def find_svg_path(location: str, svg_dir: Path | None = None) -> Path | None:
-    """Find SVG file for a circuit location name."""
+    """Find svg path."""
     if svg_dir is None:
         svg_dir = SVG_DIR
     svg_name = normalize_location(location)

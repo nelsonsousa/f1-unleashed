@@ -1,9 +1,3 @@
-"""WB-9 batch 2 — FiaStewardsProcessor: race/sprint only. Maintains an
-internal stack of penalty/investigation/flag indicators driven by
-RaceControlMessages text-parsing and re-issues each affected driver's
-current indicator list on `driverPenalties:{num}` (see module docstring
-for the full kind table and state-machine rules).
-"""
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -16,7 +10,7 @@ class FiaStewardsProcessorTests(unittest.TestCase):
         bus = SessionMessageBus()
         proc = FiaStewardsProcessor(bus, session_type)
         proc.subscribe()
-        emits = {}  # num -> list of emitted indicator lists, in order
+        emits = {}
         bus.on("driverPenalties:44", lambda d, ct: emits.setdefault("44", []).append(d))
         bus.on("driverPenalties:1", lambda d, ct: emits.setdefault("1", []).append(d))
         return bus, proc, emits
@@ -47,7 +41,6 @@ class FiaStewardsProcessorTests(unittest.TestCase):
         self.assertEqual(len(emits["44"][-1]), 1)
         self.assertEqual(emits["44"][-1][0]["kind"], "trackLimits")
 
-        # A second identical warning for the same driver must not duplicate.
         self._rcm(bus, msg, idx="1")
         self.assertEqual(len(emits["44"]), 1, "no re-emit when already present")
 
@@ -60,8 +53,6 @@ class FiaStewardsProcessorTests(unittest.TestCase):
         self.assertEqual(len(emits["44"][-1]), 1)
         self.assertEqual(emits["44"][-1][0]["kind"], "blueFlag")
 
-        # Second blue flag for the same driver refreshes the timer in place
-        # (still exactly one indicator).
         self._rcm(bus, {"Category": "Flag", "Flag": "BLUE",
                          "Message": "WAVED BLUE FLAG FOR CAR 44 (HAM)"},
                    idx="1", ct=self._ct(2))
@@ -75,17 +66,14 @@ class FiaStewardsProcessorTests(unittest.TestCase):
                    idx="0", ct=self._ct(0))
         self.assertEqual(len(emits["44"][-1]), 1)
 
-        # Before expiry: a clock tick must not clear it.
         bus.emit("clock", {}, self._ct(5))
         self.assertEqual(len(emits["44"]), 1)
 
-        # After expiry (>10s later): clock tick clears it.
         bus.emit("clock", {}, self._ct(11))
         self.assertEqual(emits["44"][-1], [])
 
     def test_clock_tick_before_session_start_known_is_a_noop(self):
         bus, proc, emits = self._make()
-        # No SessionInfo yet, so _start_time is None -> _session_ms is None.
         bus.emit("clock", {}, self._ct(5))
         self.assertEqual(emits, {})
 
@@ -149,6 +137,52 @@ class FiaStewardsProcessorTests(unittest.TestCase):
         self.assertEqual(cur[0]["label"], "+5s")
         self.assertEqual(cur[0]["color"], "orange")
 
+    def _run(self, *messages):
+        bus, proc, emits = self._make()
+        for i, text in enumerate(messages):
+            self._rcm(bus, {"Category": "Other", "Message": text}, idx=str(i))
+        return [ind["kind"] for ind in emits["44"][-1]]
+
+    def test_penalty_with_other_text_clears_investigation_by_timestamp(self):
+        bus, proc, emits = self._make()
+        emits16 = []
+        bus.on("driverPenalties:16", lambda d, ct: emits16.append(d))
+        self._rcm(bus, {"Category": "Other",
+                         "Message": "FIA STEWARDS: TURN 4 INCIDENT INVOLVING CARS 44 (HAM) AND 16 (LEC) "
+                                    "UNDER INVESTIGATION (14:03:57)"},
+                   idx="0")
+        self._rcm(bus, {"Category": "Other",
+                         "Message": "FIA STEWARDS: 5 SECOND TIME PENALTY FOR CAR 16 (LEC) - "
+                                    "LEAVING THE TRACK AND GAINING AN ADVANTAGE (14:03:57)"},
+                   idx="1")
+        self.assertEqual([i["kind"] for i in emits16[-1]], ["5s"])
+        self.assertEqual(emits["44"][-1], [])
+
+    def test_no_further_action_with_other_text_clears_by_timestamp(self):
+        self.assertEqual(self._run(
+            "FIA STEWARDS: TURN 4 INCIDENT INVOLVING CAR 44 (HAM) UNDER INVESTIGATION (14:03:57)",
+            "FIA STEWARDS: TURN 4 INCIDENT INVOLVING CAR 44 (HAM) NO FURTHER ACTION - "
+            "CAUSING A COLLISION (14:03:57)",
+        ), [])
+
+    def test_same_text_with_other_timestamp_does_not_clear(self):
+        self.assertEqual(self._run(
+            "FIA STEWARDS: CAR 44 (HAM) UNDER INVESTIGATION - CAUSING A COLLISION (14:03:57)",
+            "FIA STEWARDS: CAR 44 (HAM) 5 SECOND TIME PENALTY - CAUSING A COLLISION (15:48:50)",
+        ), ["investigation", "5s"])
+
+    def test_second_incident_with_same_text_gets_its_own_indicator(self):
+        self.assertEqual(self._run(
+            "FIA STEWARDS: CAR 44 (HAM) UNDER INVESTIGATION - CAUSING A COLLISION (14:03:57)",
+            "FIA STEWARDS: CAR 44 (HAM) UNDER INVESTIGATION - CAUSING A COLLISION (15:48:50)",
+        ), ["investigation", "investigation"])
+
+    def test_outcome_without_timestamp_still_clears_by_reason(self):
+        self.assertEqual(self._run(
+            "FIA STEWARDS: CAR 44 (HAM) UNDER INVESTIGATION - CAUSING A COLLISION (14:03:57)",
+            "FIA STEWARDS: CAR 44 (HAM) NO FURTHER ACTION - CAUSING A COLLISION",
+        ), [])
+
     def test_drive_through_and_stop_go_penalties_recognised(self):
         bus, proc, emits = self._make()
         self._rcm(bus, {"Category": "Other",
@@ -207,7 +241,6 @@ class FiaStewardsProcessorTests(unittest.TestCase):
                "Message": "FIA STEWARDS: CAR 44 (HAM) UNDER INVESTIGATION - TRACK LIMITS"}
         self._rcm(bus, msg, idx="0")
         first_len = len(emits["44"])
-        # Re-send the same index -> must be skipped entirely (no re-processing).
         bus.emit("RaceControlMessages", {"Messages": {"0": msg}}, self._ct())
         self.assertEqual(len(emits["44"]), first_len)
 

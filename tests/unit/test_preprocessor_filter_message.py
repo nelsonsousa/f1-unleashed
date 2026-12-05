@@ -1,8 +1,3 @@
-"""Unit coverage for SessionPreProcessor._filter_message operating on
-NormalizedMessage (post 2026-07-27-003 rewiring) — the post-gate 1h cutoff
-and the RCM/SessionData stale-entry stripping, both now keyed on
-`utc_timestamp` rather than the raw envelope (architecture-plan.md §A.7.7).
-"""
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -40,8 +35,8 @@ class FilterMessageCutoff(unittest.TestCase):
 
     def test_rcm_stale_entries_stripped_after_cutoff_check(self):
         p = self._proc()
-        stale_utc = "2026-07-18T08:00:00.000Z"   # before cutoff (09:00)
-        fresh_utc = "2026-07-18T09:30:00.000Z"    # after cutoff
+        stale_utc = "2026-07-18T08:00:00.000Z"
+        fresh_utc = "2026-07-18T09:30:00.000Z"
         data = {"Messages": {
             "0": {"Message": "OLD", "Utc": stale_utc},
             "1": {"Message": "NEW", "Utc": fresh_utc},
@@ -50,7 +45,6 @@ class FilterMessageCutoff(unittest.TestCase):
         filtered = p._filter_message(msg)
         self.assertIsNotNone(filtered)
         self.assertEqual(filtered.data, {"Messages": {"1": {"Message": "NEW", "Utc": fresh_utc}}})
-        # offset_ms/envelope_ts/utc_timestamp are carried through unchanged.
         self.assertEqual(filtered.utc_timestamp, msg.utc_timestamp)
         self.assertEqual(filtered.offset_ms, msg.offset_ms)
 
@@ -61,10 +55,6 @@ class FilterMessageCutoff(unittest.TestCase):
         self.assertIsNone(p._filter_message(msg))
 
     def test_tz_naive_utc_timestamp_is_treated_as_utc_and_survives(self):
-        """Coverage for the tz-naive branch of `_filter_message` — a
-        `NormalizedMessage.utc_timestamp` with no tzinfo must be treated as
-        UTC (not raise on the naive/aware comparison against `self._cutoff`,
-        which is always tz-aware)."""
         p = self._proc()
         naive_ts = (p._cutoff + timedelta(seconds=1)).replace(tzinfo=None)
         msg = _msg("Heartbeat", {}, naive_ts)

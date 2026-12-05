@@ -1,8 +1,27 @@
 const API_BASE = '/api/v1';
 
-// Open the timing client in the SAME tab so live and replay flows feel
-// identical and browser history works (the timing page has a Close (X)
-// button in the header to go back).
+function buildSessionUrl({ page, year, event, session, mode }) {
+    const q = new URLSearchParams({
+        year: String(year),
+        event: String(event || ''),
+        session: String(session || ''),
+    });
+    if (mode) q.set('mode', mode);
+    return `/${page}?${q.toString()}`;
+}
+
+function sessionHref(page, year, ev, s, entry, mode) {
+    const event = entry ? entry.event : ev.cache_key;
+    if (!event) return null;
+    return buildSessionUrl({
+        page,
+        year: entry ? entry.year : year,
+        event,
+        session: entry ? entry.session : s.name,
+        mode,
+    });
+}
+
 function openTimingWindow(url, sessionKey) {
     window.location.href = url;
 }
@@ -17,34 +36,36 @@ function bindTimingWindow(elementId, url, sessionKey) {
     };
 }
 
-// Auth state
 let authState = {
     isAuthenticated: false,
     subscriptionStatus: null,
     expiresAt: null,
 };
 
-// Countdown state
 let nextSession = null;
-let liveSession = null;   // current live session payload from /schedule/live-session (null = none)
+let liveSession = null;
 let countdownInterval = null;
 let liveCheckInterval = null;
 
-// Initialize
+F1Unleashed.home.tokenState = {
+    lastAuthStatus: null,
+    expiredFor: null,
+    refetchInFlight: false,
+    evalInterval: null,
+    EVAL_INTERVAL_MS: 60 * 60 * 1000,
+    UNKNOWN_EXPIRY_TEXT: 'unknown expiry date',
+};
+
 document.addEventListener('DOMContentLoaded', async () => {
     await checkAuthStatus();
+    F1Unleashed.home.tokenState.evalInterval = setInterval(() => F1Unleashed.home.renderAuthIndicator(true), F1Unleashed.home.tokenState.EVAL_INTERVAL_MS);
     await checkForLiveSession();
-    // Poll continuously so the countdown auto-switches to "Watch live" the moment
-    // a session goes live (and back when it ends) without a manual refresh. Was
-    // only started once a session was ALREADY live, so a page loaded during the
-    // countdown never updated. Idempotent. (GY4Ro9mk)
     startLiveCheck();
     await setupYearDropdown();
-    await refreshCache();
-    loadVersionInfo();   // non-blocking — version is informational
+    await F1Unleashed.home.refreshCache();
+    loadVersionInfo();
 });
 
-// Version + update indicator (footer). Notification only — no auto-update.
 async function loadVersionInfo() {
     try {
         const data = await fetchJSON(`${API_BASE}/version`);
@@ -58,23 +79,18 @@ async function loadVersionInfo() {
                 up.classList.remove('hidden');
             }
         }
-    } catch (e) { /* version is non-critical — ignore */ }
+    } catch (e) { }
 }
 
-// Open the cache root folder in the OS file explorer.
-window.openCacheFolder = async function() {
+F1Unleashed.home.openCacheFolder = async function() {
     try {
         const resp = await fetch(`${API_BASE}/livetiming/open-cache-folder`, { method: 'POST' });
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     } catch (e) {
-        console.error(e);
+        F1Unleashed.log.error(e);
         alert('Could not open the cache folder.');
     }
 };
-
-// =========================================================================
-// Auth Functions
-// =========================================================================
 
 async function checkAuthStatus() {
     try {
@@ -84,39 +100,110 @@ async function checkAuthStatus() {
         authState.expiresAt = data.expires_at;
         updateAuthUI(data);
     } catch (error) {
-        console.error('Error checking auth status:', error);
+        F1Unleashed.log.error('Error checking auth status:', error);
         updateAuthUI({ is_authenticated: false, error: 'Failed to check status' });
     }
 }
 
+F1Unleashed.home.estimateSessionEnd = function(sessionName, startMs) {
+    const n = String(sessionName || '').toLowerCase();
+    const isRace = (n.includes('race') || /grand\s+prix/.test(n)) && !n.includes('sprint');
+    return startMs + (isRace ? 180 : 90) * 60 * 1000;
+};
+
+F1Unleashed.home.formatTokenExpiry = function(date) {
+    return date.toLocaleString('en-US', {
+        weekday: 'long',
+        year: 'numeric',
+        month: 'long',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        timeZoneName: 'short'
+    });
+};
+
+F1Unleashed.home.evaluateTokenIndicator = function({ isAuthenticated, expiresAt, session, now, knownExpired }) {
+    if (!isAuthenticated) return { colour: 'red', expired: false, unknownExpiry: false, expiryDate: null };
+    const nowMs = now instanceof Date ? now.getTime() : Number(now);
+    const expiryMs = expiresAt ? new Date(expiresAt).getTime() : NaN;
+    if (Number.isNaN(expiryMs)) return { colour: 'yellow', expired: false, unknownExpiry: true, expiryDate: null };
+    const expiryDate = new Date(expiryMs);
+    if (knownExpired || nowMs > expiryMs) return { colour: 'red', expired: true, unknownExpiry: false, expiryDate };
+    const startMs = session && session.session_date ? new Date(session.session_date).getTime() : NaN;
+    if (Number.isNaN(startMs)) return { colour: 'green', expired: false, unknownExpiry: false, expiryDate };
+    if (startMs - nowMs > 24 * 60 * 60 * 1000) return { colour: 'green', expired: false, unknownExpiry: false, expiryDate };
+    const colour = expiryMs >= F1Unleashed.home.estimateSessionEnd(session.session_name, startMs) ? 'green' : 'yellow';
+    return { colour, expired: false, unknownExpiry: false, expiryDate };
+};
+
 function updateAuthUI(status) {
+    F1Unleashed.home.tokenState.lastAuthStatus = status;
+    F1Unleashed.home.renderAuthIndicator(false);
+}
+
+F1Unleashed.home.renderAuthIndicator = function(allowRefetch) {
+    const ts = F1Unleashed.home.tokenState;
+    const status = ts.lastAuthStatus;
+    if (!status) return;
     const authStatus = document.getElementById('authStatus');
     const loginBtn = document.getElementById('loginBtn');
     const indicator = authStatus.querySelector('.auth-indicator');
     const text = authStatus.querySelector('.auth-text');
 
-    if (status.is_authenticated) {
-        indicator.className = 'auth-indicator logged-in';
-        text.innerHTML = `Logged in${status.subscribed_product ? ` <span class="auth-product">(${status.subscribed_product})</span>` : ''}`;
-        loginBtn.textContent = 'Logout';
-        loginBtn.className = 'btn-login logged-in';
-    } else {
+    if (!status.is_authenticated) {
+        ts.expiredFor = null;
         indicator.className = 'auth-indicator not-logged-in';
         text.textContent = status.error || 'Not logged in';
+        authStatus.title = '';
         loginBtn.textContent = 'Login to F1';
         loginBtn.className = 'btn-login';
+        return;
     }
-}
+
+    const result = F1Unleashed.home.evaluateTokenIndicator({
+        isAuthenticated: true,
+        expiresAt: status.expires_at,
+        session: liveSession ? liveSession : nextSession,
+        now: Date.now(),
+        knownExpired: ts.expiredFor !== null && ts.expiredFor === status.expires_at,
+    });
+    if (result.unknownExpiry && status.expires_at) {
+        F1Unleashed.log.warn('Unparseable token expiry date');
+    }
+
+    loginBtn.textContent = 'Logout';
+    loginBtn.className = 'btn-login logged-in';
+
+    if (result.expired) {
+        ts.expiredFor = status.expires_at;
+        indicator.className = 'auth-indicator not-logged-in';
+        text.textContent = 'Token expired';
+        authStatus.title = '';
+        if (allowRefetch && !ts.refetchInFlight) {
+            ts.refetchInFlight = true;
+            checkAuthStatus().finally(() => { ts.refetchInFlight = false; });
+        }
+        return;
+    }
+
+    indicator.className = `auth-indicator logged-in ${result.colour}`;
+    if (result.unknownExpiry) {
+        text.textContent = `Logged in, ${ts.UNKNOWN_EXPIRY_TEXT}`;
+        authStatus.title = 'Token expiry date could not be determined';
+    } else {
+        text.textContent = `Logged in, token expires ${F1Unleashed.home.formatTokenExpiry(result.expiryDate)}`;
+        authStatus.title = result.colour === 'yellow' ? 'Token expires before the end of the next session' : '';
+    }
+};
 
 async function handleLogin() {
     if (authState.isAuthenticated) {
-        if (!confirm('Are you sure you want to logout?')) return;
-
         try {
             await fetch(`${API_BASE}/auth/logout`, { method: 'POST' });
             await checkAuthStatus();
         } catch (error) {
-            console.error('Error logging out:', error);
+            F1Unleashed.log.error('Error logging out:', error);
         }
     } else {
         try {
@@ -124,9 +211,9 @@ async function handleLogin() {
             const data = await response.json();
 
             if (data.success) {
-                showLoginInstructions();
+                startLoginAttempt(data.novnc_url, data.attempt_id);
             } else {
-                showLoginError(data.error || 'Failed to open login window');
+                showLoginError(data.error || 'Failed to open login window', response.status === 409);
             }
         } catch (error) {
             showLoginError(error.message);
@@ -134,60 +221,217 @@ async function handleLogin() {
     }
 }
 
-function showLoginInstructions() {
-    const modal = document.getElementById('loginModal');
-    const body = document.getElementById('loginModalBody');
-
-    body.innerHTML = `
-        <p>A login window has been opened. Please log in with your F1 account.</p>
-        <p>After logging in, the window will show "Login Complete" and close automatically.</p>
-        <div class="modal-actions">
-            <button onclick="closeLoginModal()" class="btn-secondary">Close</button>
-            <button onclick="checkAuthStatus(); closeLoginModal();" class="btn-primary">I've Logged In - Refresh</button>
-        </div>
-    `;
-
-    modal.classList.add('active');
+async function replaceLoginWindow() {
+    try {
+        await fetch(`${API_BASE}/auth/browser-login`, { method: 'DELETE' });
+    } catch (error) {
+        F1Unleashed.log.error('Error closing the login window:', error);
+    }
+    await handleLogin();
 }
 
-function showLoginError(error) {
+let loginPollTimer = null;
+let loginAttemptId = null;
+let loginNovncUrl = null;
+let loginVncRevealed = false;
+
+const LOGIN_POLL_INTERVAL_MS = 1500;
+const LOGIN_SILENT_GRACE_MS = 10000;
+
+function startLoginAttempt(novncUrl, attemptId) {
     const modal = document.getElementById('loginModal');
+    const content = modal.querySelector('.modal-content');
     const body = document.getElementById('loginModalBody');
 
+    loginAttemptId = attemptId;
+    loginNovncUrl = novncUrl;
+    loginVncRevealed = false;
+    content.classList.remove('modal-content--vnc');
+    body.innerHTML = `<p>Checking for an existing F1 session...</p>`;
+    modal.classList.add('active');
+
+    const deadline = Date.now() + LOGIN_SILENT_GRACE_MS;
+    clearInterval(loginPollTimer);
+    loginPollTimer = setInterval(() => pollLoginStatus(attemptId, deadline), LOGIN_POLL_INTERVAL_MS);
+}
+
+const VNC_SPLASH_TIMEOUT_MS = 15000;
+const VNC_CONNECT_POLL_MS = 300;
+let vncConnectTimer = null;
+let vncTimeoutTimer = null;
+
+function vncChromeCss() {
+    return [
+        'html, body { background: #0a0a0a !important; }',
+        '.noVNC_logo, #noVNC_control_bar hr, #noVNC_status, #noVNC_transition, #noVNC_view_drag_button, #noVNC_mobile_buttons, #noVNC_toggle_extra_keys_button, #noVNC_power_button, #noVNC_fullscreen_button, #noVNC_settings_button, #noVNC_disconnect_button { display: none !important; }',
+        '#noVNC_container { background: #0a0a0a !important; }',
+    ].join('\n');
+}
+
+function vncSplashHtml(message) {
+    const text = String(message).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    return `<div class="vnc-splash-title">F1 Unleashed</div><div class="vnc-splash-spinner"></div><div class="vnc-splash-text">${text}</div>`;
+}
+
+function vncIsConnected(doc) {
+    try {
+        return !!(doc && doc.documentElement && doc.documentElement.classList.contains('noVNC_connected'));
+    } catch (e) {
+        return false;
+    }
+}
+
+function stopVncWatch() {
+    clearInterval(vncConnectTimer);
+    clearTimeout(vncTimeoutTimer);
+    vncConnectTimer = null;
+    vncTimeoutTimer = null;
+}
+
+function watchVncFrame(frame, splash) {
+    stopVncWatch();
+    const dropSplash = () => {
+        stopVncWatch();
+        splash.remove();
+    };
+    frame.addEventListener('load', () => {
+        let doc = null;
+        try {
+            doc = frame.contentDocument;
+            if (doc && doc.head) {
+                const style = doc.createElement('style');
+                style.textContent = vncChromeCss();
+                doc.head.appendChild(style);
+                frame.style.background = '#0a0a0a';
+            }
+        } catch (e) {
+            doc = null;
+        }
+        if (!doc) {
+            dropSplash();
+            return;
+        }
+        clearInterval(vncConnectTimer);
+        vncConnectTimer = setInterval(() => {
+            let current = null;
+            try { current = frame.contentDocument; } catch (e) { dropSplash(); return; }
+            if (vncIsConnected(current)) dropSplash();
+        }, VNC_CONNECT_POLL_MS);
+    });
+    vncTimeoutTimer = setTimeout(() => {
+        const text = splash.querySelector('.vnc-splash-text');
+        if (text) text.textContent = 'Still connecting. Close this window and try again if nothing appears.';
+        splash.classList.add('vnc-splash--timeout');
+    }, VNC_SPLASH_TIMEOUT_MS);
+}
+
+function revealLoginVnc() {
+    const modal = document.getElementById('loginModal');
+    const content = modal.querySelector('.modal-content');
+    const body = document.getElementById('loginModalBody');
+
+    loginVncRevealed = true;
+    content.classList.add('modal-content--vnc');
+    body.innerHTML = `<div class="vnc-stage"><iframe class="vnc-frame" src="${F1Unleashed.ui.escapeHtml(loginNovncUrl)}" allow="clipboard-read; clipboard-write"></iframe><div class="vnc-splash">${vncSplashHtml('Connecting to the F1 login window...')}</div></div>`;
+    const frame = body.querySelector('.vnc-frame');
+    const splash = body.querySelector('.vnc-splash');
+    if (frame && splash) watchVncFrame(frame, splash);
+}
+
+async function pollLoginStatus(attemptId, deadline) {
+    try {
+        const response = await fetch(`${API_BASE}/auth/browser-login/${attemptId}/status`);
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data.is_authenticated) {
+            clearInterval(loginPollTimer);
+            loginPollTimer = null;
+            loginAttemptId = null;
+            closeLoginModal();
+            await checkAuthStatus();
+        } else if (data.error || ['failed', 'error', 'not_found'].includes(data.status)) {
+            clearInterval(loginPollTimer);
+            loginPollTimer = null;
+            loginAttemptId = null;
+            showLoginError(data.error || 'Login attempt failed');
+        } else if (!loginVncRevealed && Date.now() >= deadline) {
+            revealLoginVnc();
+        }
+    } catch (error) {
+    }
+}
+
+function showLoginError(error, canReplace = false) {
+    stopVncWatch();
+    const modal = document.getElementById('loginModal');
+    const content = modal.querySelector('.modal-content');
+    const body = document.getElementById('loginModalBody');
+
+    content.classList.remove('modal-content--vnc');
     body.innerHTML = `
-        <p class="login-error-text">Login failed: ${error}</p>
+        <p class="login-error-text">Login failed: ${F1Unleashed.ui.escapeHtml(error)}</p>
         <div class="modal-actions">
-            <button onclick="closeLoginModal()" class="btn-secondary">Close</button>
+            ${canReplace ? '<button type="button" class="btn-secondary btn-replace-login">Close it and log in</button>' : ''}
+            <button onclick="F1Unleashed.home.closeLoginModal()" class="btn-secondary">Close</button>
         </div>
     `;
+    if (canReplace) body.querySelector('.btn-replace-login')?.addEventListener('click', replaceLoginWindow);
 
     modal.classList.add('active');
 }
 
 function closeLoginModal() {
-    document.getElementById('loginModal').classList.remove('active');
+    stopVncWatch();
+    const modal = document.getElementById('loginModal');
+    modal.classList.remove('active');
+    modal.querySelector('.modal-content')?.classList.remove('modal-content--vnc');
+
+    if (loginPollTimer) {
+        clearInterval(loginPollTimer);
+        loginPollTimer = null;
+    }
+    if (loginAttemptId) {
+        fetch(`${API_BASE}/auth/browser-login/${loginAttemptId}`, { method: 'DELETE' }).catch(() => {});
+        loginAttemptId = null;
+    }
+    loginNovncUrl = null;
+    loginVncRevealed = false;
 }
 
-// Close modal on outside click
+F1Unleashed.home.handleLogin = handleLogin;
+F1Unleashed.home.closeLoginModal = closeLoginModal;
+F1Unleashed.home.vncChromeCss = vncChromeCss;
+F1Unleashed.home.vncSplashHtml = vncSplashHtml;
+F1Unleashed.home.vncIsConnected = vncIsConnected;
+
 document.getElementById('loginModal')?.addEventListener('click', (e) => {
     if (e.target.id === 'loginModal') closeLoginModal();
 });
 
-// =========================================================================
-// Live Session Detection (F1 livetiming API)
-// =========================================================================
+F1Unleashed.home.checkNowVisible = function(status) {
+    return !status || !String(status).trim();
+};
+
+F1Unleashed.home.applyConnectionStatus = function(status) {
+    const statusEl = document.getElementById('connectionStatus');
+    if (statusEl) statusEl.textContent = status || '';
+    const panel = document.getElementById('checkNowPanel');
+    if (panel) panel.hidden = !F1Unleashed.home.checkNowVisible(status);
+};
 
 async function checkForLiveSession() {
     try {
-        const response = await fetch(`${API_BASE}/schedule/live-session`);
+        const r = await fetch(`${API_BASE}/schedule/connection-status`);
+        const d = r.ok ? await r.json() : null;
+        F1Unleashed.home.applyConnectionStatus((d && d.status) || '');
+    } catch (e) {
+        F1Unleashed.home.applyConnectionStatus('');
+    }
+    try {
+        const response = await fetch(`${API_BASE}/schedule/live-capture`);
 
         if (response.status === 204) {
-            await setLiveSession(null);   // clear grid live markers if a session just ended
-            // No live session. Load the countdown if we have none — or REFRESH
-            // it if the one we're showing has already started yet never went
-            // live (a finished session, or a flaky live check). Without the
-            // refresh the page stays stuck on "starting soon…" for hours, since
-            // the server stops offering a started session past its grace window.
+            await setLiveSession(null);
             if (!nextSession || sessionHasStarted(nextSession)) {
                 nextSession = null;
                 await loadNextSession();
@@ -196,10 +440,6 @@ async function checkForLiveSession() {
         }
 
         if (!response.ok) {
-            // Live check failed (e.g. flaky F1 API) — keep the last-known live
-            // marker (don't flicker it off on a transient error); fall back to
-            // refreshing a stale started-but-not-live countdown for the same
-            // reason as the 204 branch above.
             if (!nextSession || sessionHasStarted(nextSession)) {
                 nextSession = null;
                 await loadNextSession();
@@ -209,14 +449,11 @@ async function checkForLiveSession() {
 
         const data = await response.json();
         showLiveSession(data);
-        // Reflect the live session on the schedule grid + open popover (d0en6g29).
         await setLiveSession(data);
-
-        // Keep polling every 60s to detect when session ends
         startLiveCheck();
 
     } catch (error) {
-        console.error('Error checking live session:', error);
+        F1Unleashed.log.error('Error checking live session:', error);
         if (!nextSession || sessionHasStarted(nextSession)) {
             nextSession = null;
             await loadNextSession();
@@ -224,9 +461,34 @@ async function checkForLiveSession() {
     }
 }
 
-// True once a session's scheduled start time has passed. Used to refresh a
-// stale countdown that's stuck on "starting soon…" for a session that started
-// but was never detected as live.
+F1Unleashed.home.checkForLiveSession = checkForLiveSession;
+
+F1Unleashed.home.checkNowMessage = function(result) {
+    if (!result) return 'Check failed';
+    if (result.capturing && result.available) return `Connected: ${result.reason}`;
+    if (result.capturing) return `Connecting: ${result.reason}`;
+    return `Not started: ${result.reason || 'unknown'}`;
+};
+
+async function checkSignalrNow() {
+    const btn = document.getElementById('checkNowBtn');
+    const out = document.getElementById('checkNowResult');
+    if (btn) btn.disabled = true;
+    if (out) out.textContent = 'Checking...';
+    try {
+        const response = await fetch(`${API_BASE}/schedule/check-now`, { method: 'POST' });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const result = await response.json();
+        if (out) out.textContent = F1Unleashed.home.checkNowMessage(result);
+        if (result.capturing) await checkForLiveSession();
+    } catch (error) {
+        if (out) out.textContent = `Check failed: ${error.message}`;
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+F1Unleashed.home.checkSignalrNow = checkSignalrNow;
+
 function sessionHasStarted(s) {
     return !!(s && s.session_date && new Date(s.session_date) <= new Date());
 }
@@ -236,15 +498,7 @@ function startLiveCheck() {
     liveCheckInterval = setInterval(checkForLiveSession, 30000);
 }
 
-function stopLiveCheck() {
-    if (liveCheckInterval) {
-        clearInterval(liveCheckInterval);
-        liveCheckInterval = null;
-    }
-}
-
 function showLiveSession(data) {
-    // Stop countdown if running
     if (countdownInterval) {
         clearInterval(countdownInterval);
         countdownInterval = null;
@@ -263,26 +517,38 @@ function showLiveSession(data) {
     document.getElementById('liveMessage').textContent =
         `${data.event_name} - ${data.session_name} is live`;
 
-    // Build session param for links — use cache-compatible format: year_meetingKey_location_sessionType
     const year = new Date().getFullYear();
-    const meetingKey = data.meeting_key || 0;
-    const location = (data.location || '').replace(/ /g, '_');
-    const sessionType = (data.session_name || data.session_type || '').replace(/ /g, '_');
-    const sessionParam = encodeURIComponent(`${year}_${meetingKey}_${location}_${sessionType}`);
-    const liveUrl = `/${data.page}?session=${sessionParam}&mode=live`;
-    const startUrl = `/${data.page}?session=${sessionParam}&mode=start`;
-    bindTimingWindow('btnLive', liveUrl, sessionParam);
-    bindTimingWindow('btnFromStart', startUrl, sessionParam);
+    const target = {
+        page: data.page,
+        year,
+        event: data.cache_key,
+        session: data.session_name || data.session_type,
+    };
+    const linkable = !!target.event;
+    for (const id of ['btnLive', 'btnFromStart']) {
+        const btn = document.getElementById(id);
+        if (btn) btn.classList[linkable ? 'remove' : 'add']('hidden');
+    }
+    const reason = document.getElementById('liveUnavailable');
+    if (reason) {
+        reason.textContent = linkable ? '' : 'No link: this event is not in the calendar yet';
+        reason.classList[linkable ? 'add' : 'remove']('hidden');
+    }
+    if (linkable) {
+        const liveUrl = buildSessionUrl({ ...target, mode: 'live' });
+        const startUrl = buildSessionUrl({ ...target, mode: 'start' });
+        bindTimingWindow('btnLive', liveUrl, liveUrl);
+        bindTimingWindow('btnFromStart', startUrl, startUrl);
+    }
 
     document.getElementById('countdownSection').classList.add('is-live');
     document.getElementById('countdownSection').classList.remove('past-event');
 }
 
-// ── Live-state → schedule grid (d0en6g29 / PVlqvdDm) ─────────────────────
-// The schedule-card buttons + grid must reflect the CURRENT live session
-// (whose data comes from the 30 s /schedule/live-session poll), not a stale
-// snapshot. `is_live` is NOT provided by /cached, so match the live session to
-// each row here and re-render on any live-state change.
+function sanitizeLocation(location) {
+    const folded = String(location || '').normalize('NFKD').replace(/[̀-ͯ]/g, '');
+    return folded.replace(/[^A-Za-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
 const _norm = (x) => String(x || '').toLowerCase().replace(/[\s_]+/g, '');
 function liveKey(s) {
     return s ? `${s.meeting_key || 0}|${_norm(s.session_name || s.session_type)}` : '';
@@ -295,65 +561,55 @@ function isSessionLive(ev, s) {
     return _norm(liveSession.session_name) === _norm(s.name)
         || _norm(liveSession.session_type) === _norm(s.name);
 }
-// Live "Watch live" target: prefer the cached entry's authoritative key, else
-// build the same {year}_{meetingKey}_{location}_{session} shape showLiveSession uses.
-function liveHrefFor(year, ev, s, sessionType, entry) {
-    if (entry) return `/${sessionType}?session=${encodeURIComponent(entry.name)}&mode=live`;
-    const mk = (liveSession && liveSession.meeting_key) || 0;
-    const id = `${year}_${mk}_${(ev.location || '').replace(/ /g, '_')}_${(s.name || '').replace(/ /g, '_')}`;
-    return `/${sessionType}?session=${encodeURIComponent(id)}&mode=live`;
+function liveActionHtml(liveHref, key) {
+    if (liveHref) return `<a class="ses-btn live" href="${liveHref}" target="_self">Watch live</a>`;
+    const id = `liveReason-${String(key || 'x').replace(/[^A-Za-z0-9]+/g, '-')}`;
+    return `<button type="button" class="ses-btn live" aria-disabled="true" aria-describedby="${id}">Watch live</button>`
+        + `<span class="ses-reason" id="${id}">Not in the calendar yet</span>`;
 }
-// Set the live session and, on any change (live↔offline or a different session),
-// refresh the cache map + re-render the grid live markers + open popover.
+function liveHrefFor(year, ev, s, sessionType, entry) {
+    return sessionHref(sessionType, year, ev, s, entry, 'live');
+}
 async function setLiveSession(data) {
     if (liveKey(data) === liveKey(liveSession)) return;
     liveSession = data;
+    F1Unleashed.home.renderAuthIndicator(true);
     await onLiveStateChange();
 }
 async function onLiveStateChange() {
-    // A just-live session may now be cached (live.jsonl exists) — refresh so the
-    // Watch-live link resolves to the real cache key.
     try { await loadCachedKeys(); } catch (e) {}
     const pop = document.querySelector('.session-popover');
     if (pop) {
-        // Popover open: a full grid re-render would destroy it (it's appended
-        // inside #scheduleGrid). Toggle the card live-class in place + re-render
-        // the popover's buttons.
         markLiveCards();
-        const round = parseInt(pop.dataset.round, 10);
+        const round = pop.dataset.round;
         const ev = currentEvents.find(e => e.round === round);
         if (ev) pop.innerHTML = renderSessionPopoverHtml(currentYear, ev);
     } else if (currentEvents.length) {
-        renderScheduleCards(currentYear, currentEvents);   // full re-render → LIVE badge + button
+        renderScheduleCards(currentYear, currentEvents);
     }
 }
-// Toggle the .live class on grid cards without a full re-render (preserves any
-// open popover).
 function markLiveCards() {
     document.querySelectorAll('.gp-card').forEach((card) => {
-        const round = parseInt(card.dataset.round, 10);
+        const round = card.dataset.round;
         const ev = currentEvents.find(e => e.round === round);
         card.classList.toggle('live', !!(ev && isEventLive(ev)));
     });
 }
 
-// =========================================================================
-// Schedule Countdown (fallback when no live session)
-// =========================================================================
-
 async function loadNextSession() {
     try {
         const data = await fetchJSON(`${API_BASE}/schedule/next-session`);
-        // 204-style empty / missing core fields = no next session.
         if (!data || !data.event_name || !data.session_date) {
             throw new Error('empty next-session');
         }
         nextSession = data;
+        F1Unleashed.home.renderAuthIndicator(true);
         updateCountdownDisplay();
         showCountdown();
         startCountdown();
     } catch (error) {
-        console.error('Error loading next session:', error);
+        F1Unleashed.log.error('Error loading next session:', error);
+        F1Unleashed.home.renderAuthIndicator(true);
         document.getElementById('nextEventName').textContent = 'No upcoming sessions';
         document.getElementById('nextSessionName').textContent = '';
         document.getElementById('countdownTimer').classList.add('hidden');
@@ -403,11 +659,9 @@ function updateCountdownTimer() {
     const diff = sessionDate - now;
 
     if (diff <= 0) {
-        // Session start time reached — switch to periodic live polling
         clearInterval(countdownInterval);
         countdownInterval = null;
 
-        // Show "Session starting soon..." state
         document.getElementById('countdownTimer').classList.add('hidden');
         const liveBadge = document.querySelector('.live-badge');
         liveBadge.textContent = 'STARTING';
@@ -416,7 +670,6 @@ function updateCountdownTimer() {
         document.getElementById('liveMessage').textContent =
             `${nextSession.event_name} - ${nextSession.session_name} starting soon...`;
 
-        // Poll every 30s until a live session is found
         checkForLiveSession();
         startLiveCheck();
         return;
@@ -433,23 +686,13 @@ function updateCountdownTimer() {
     document.getElementById('seconds').textContent = seconds.toString().padStart(2, '0');
 }
 
-// =========================================================================
-// Utility
-// =========================================================================
-
 async function fetchJSON(url) {
     const response = await fetch(url);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return response.json();
 }
 
-// =========================================================================
-// Season Schedule + Cards (with localStorage caching)
-// =========================================================================
-
-const SCHEDULE_TTL_MS = 24 * 60 * 60 * 1000;   // refresh schedule once a day
-const CACHE_KEY_VERSION = 'v2';                 // bump to invalidate stale entries
-let cachedKeysByLocation = {};   // location → Set of normalised session names
+let cachedKeysByLocation = {};
 let currentYear = null;
 let currentEvents = [];
 
@@ -458,7 +701,7 @@ async function setupYearDropdown() {
     if (!sel) return;
     let years = [];
     try {
-        const data = await fetchCached(`${API_BASE}/years`, 'years', SCHEDULE_TTL_MS);
+        const data = await fetchJSON(`${API_BASE}/years`);
         years = data.years || [];
     } catch (e) {
         const current = new Date().getFullYear();
@@ -473,80 +716,59 @@ async function setupYearDropdown() {
     await loadSchedule(parseInt(sel.value, 10));
 }
 
-// Generic localStorage cache for GET endpoints with a TTL. The home
-// page schedule doesn't need to round-trip the server on every load.
-// Key versioning: bumping CACHE_KEY_VERSION invalidates older entries
-// (which had the wrong shape — pre-sessions-extension schedule).
-async function fetchCached(url, key, ttlMs) {
-    const storeKey = `f1unleashed.cache.${CACHE_KEY_VERSION}.${key}`;
-    try {
-        const raw = localStorage.getItem(storeKey);
-        if (raw) {
-            const env = JSON.parse(raw);
-            if (env.t && (Date.now() - env.t) < ttlMs) return env.v;
-        }
-    } catch (e) { /* ignore parse errors */ }
-    const v = await fetchJSON(url);
-    try { localStorage.setItem(storeKey, JSON.stringify({ t: Date.now(), v })); } catch (e) {}
-    return v;
-}
-
-// Force-refresh a cached schedule (called by the Refresh button + when
-// live session events fire).
-async function refreshSchedule(year) {
-    try { localStorage.removeItem(`f1unleashed.cache.schedule_${year}`); } catch (e) {}
-    await loadSchedule(year);
-}
-
 async function loadSchedule(year) {
     const grid = document.getElementById('scheduleGrid');
     if (!grid) return;
     currentYear = year;
     grid.innerHTML = '<div class="loading">Loading…</div>';
     try {
-        const data = await fetchCached(
-            `${API_BASE}/schedule/${year}`, `schedule_${year}`, SCHEDULE_TTL_MS
-        );
-        const events = (data.events || []).filter(e =>
-            !/test/i.test(e.name || '')   // drop pre-season testing rows
-        );
+        const data = await fetchJSON(`${API_BASE}/schedule/${year}`);
+        const events = data.events || [];
         currentEvents = events;
-        await loadCachedKeys();  // ensure cache map is fresh
+        await loadCachedKeys();
         renderScheduleCards(year, events);
     } catch (e) {
         grid.innerHTML = `<div class="loading error">Failed to load ${year} schedule.</div>`;
     }
 }
 
-// Build a {`${year}|${location}`: {sessionName: cachedEntry}} map.
-// Year-scoped so a 2025 Melbourne event doesn't pick up a 2026
-// Melbourne cache entry (location alone is ambiguous across seasons).
 async function loadCachedKeys() {
     try {
         const sessions = await fetchJSON(`${API_BASE}/livetiming/cached`);
         cachedKeysByLocation = {};
         for (const s of sessions) {
-            const key = `${s.year || ''}|${(s.location || '').toLowerCase()}`;
+            const key = `${s.year || ''}|${sanitizeLocation(s.location || '').toLowerCase()}`;
             if (!cachedKeysByLocation[key]) cachedKeysByLocation[key] = {};
             const cleanName = String(s.session || '')
-                .replace(/^\d+\s+/, '')   // drop "11270 " prefix
+                .replace(/^\d+\s+/, '')
                 .toLowerCase();
             cachedKeysByLocation[key][cleanName] = s;
         }
-    } catch (e) { /* fall through — no badges */ }
+    } catch (e) { }
 }
 
 function eventCacheKey(ev) {
-    return `${currentYear || ''}|${(ev.location || '').toLowerCase()}`;
+    return `${currentYear || ''}|${sanitizeLocation(ev.location || '').toLowerCase()}`;
 }
 function eventHasAnyCached(ev) {
     const map = cachedKeysByLocation[eventCacheKey(ev)];
     return !!(map && Object.keys(map).length > 0);
 }
 
+const SESSION_NAME_ALIASES = {
+    fp1: 'practice1', fp2: 'practice2', fp3: 'practice3',
+    q: 'qualifying', sq: 'sprintqualifying', s: 'sprint', r: 'race',
+    grandprix: 'race',
+};
+
+function canonicalSessionName(name) {
+    const key = String(name || '').toLowerCase().replace(/\s+/g, '');
+    return SESSION_NAME_ALIASES[key] || key;
+}
+
 function sessionCachedEntry(ev, sessionName) {
     const map = cachedKeysByLocation[eventCacheKey(ev)];
-    return map ? map[String(sessionName).toLowerCase()] : null;
+    return map ? map[canonicalSessionName(sessionName)] : null;
 }
 
 function sessionIsCached(ev, sessionName) {
@@ -559,6 +781,106 @@ function eventAllCached(ev) {
     return ss.every(s => sessionIsCached(ev, s.name));
 }
 
+function eventIsOpenable(ev, now, cached, live) {
+    if (cached || live) return true;
+    const raceDate = new Date(ev.date);
+    if (!isNaN(raceDate) && raceDate < now) return true;
+    return (ev.sessions || []).some(s => {
+        const sd = s.date_utc ? new Date(s.date_utc) : null;
+        return sd && !isNaN(sd) && sd <= now;
+    });
+}
+
+const trackMapCache = new Map();
+const trackMapInflight = new Map();
+
+const MISSING_THUMB_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-8 8"/><path d="M3 3l18 18"/></svg>';
+
+function trackMapKey(year, ev) {
+    return `${year}|${ev.cache_key}`;
+}
+
+function sanitizeTrackSvg(text, parser) {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const doc = (parser || new DOMParser()).parseFromString(String(text || ''), 'image/svg+xml');
+    const root = doc.documentElement;
+    if (!root || root.localName !== 'svg' || root.namespaceURI !== SVG_NS) return null;
+    if (doc.getElementsByTagName('parsererror').length) return null;
+    const viewBox = root.getAttribute('viewBox') || '';
+    if (!/^[-\d.eE+\s,]+$/.test(viewBox)) return null;
+    const allowed = {
+        d: /^[-\dMmLlHhVvCcSsQqTtAaZz.eE+,\s]*$/,
+        transform: /^[\w\s().,+-]*$/,
+    };
+    let paths = 0;
+    const attrs = (el) => {
+        let out = '';
+        for (const key of Object.keys(allowed)) {
+            const v = el.getAttribute(key);
+            if (v !== null && allowed[key].test(v)) out += ` ${key}="${v}"`;
+        }
+        return out;
+    };
+    const isOutline = (el) => /(^|\s)track-outline(\s|$)/.test(el.getAttribute('class') || '');
+    const walk = (node) => {
+        let out = '';
+        for (const child of node.children) {
+            if (child.namespaceURI !== SVG_NS) continue;
+            const name = child.localName;
+            if (name === 'g') {
+                out += `<g${attrs(child)}>${walk(child)}</g>`;
+            } else if (name === 'path' && isOutline(child)) {
+                paths += 1;
+                out += `<path class="track-outline"${attrs(child)}/>`;
+            }
+        }
+        return out;
+    };
+    const body = walk(root);
+    if (!paths) return null;
+    return `<svg xmlns="${SVG_NS}" viewBox="${viewBox}">${body}</svg>`;
+}
+
+function trackThumbHtml(year, ev, fetched) {
+    const missing = '<div class="gp-thumb gp-thumb-missing" role="img" aria-label="Track map not available" title="Track map not available">' + MISSING_THUMB_SVG + '</div>';
+    if (!ev.track_map || !ev.cache_key) return missing;
+    const entry = fetched || trackMapCache.get(trackMapKey(year, ev));
+    if (!entry) return '<div class="gp-thumb gp-thumb-loading"></div>';
+    if (!entry.svg) return missing;
+    const cls = ev.calibrated ? 'gp-track-solid' : 'gp-track-dotted';
+    const label = ev.calibrated ? 'Track map, calibrated' : 'Track map, not calibrated';
+    return `<div class="gp-thumb gp-thumb-map" role="img" aria-label="${label}" title="${label}">${entry.svg.replace('<svg ', `<svg class="${cls}" aria-hidden="true" `)}</div>`;
+}
+
+async function fetchTrackMap(year, ev, sanitize = sanitizeTrackSvg) {
+    const key = trackMapKey(year, ev);
+    if (trackMapCache.has(key)) return trackMapCache.get(key);
+    if (trackMapInflight.has(key)) return trackMapInflight.get(key);
+    const job = (async () => {
+        let svg = null;
+        try {
+            const res = await fetch(`${API_BASE}/tracks/${year}/${encodeURIComponent(ev.cache_key)}/map`);
+            if (res.ok) svg = sanitize(await res.text());
+        } catch (e) { svg = null; }
+        const entry = { svg };
+        if (svg) trackMapCache.set(key, entry);
+        trackMapInflight.delete(key);
+        return entry;
+    })();
+    trackMapInflight.set(key, job);
+    return job;
+}
+
+async function loadTrackMaps(year, events, sanitize) {
+    const wanted = events.filter(e => e.track_map && e.cache_key && !trackMapCache.has(trackMapKey(year, e)));
+    await Promise.all(wanted.map(async (e) => {
+        const entry = await fetchTrackMap(year, e, sanitize);
+        if (currentYear !== year) return;
+        const thumb = document.querySelector(`.gp-card[data-round="${e.round}"] .gp-thumb`);
+        if (thumb) thumb.outerHTML = trackThumbHtml(year, e, entry);
+    }));
+}
+
 function renderScheduleCards(year, events) {
     const grid = document.getElementById('scheduleGrid');
     if (!grid) return;
@@ -569,21 +891,16 @@ function renderScheduleCards(year, events) {
     const now = new Date();
     let html = '';
     for (const e of events) {
-        const eventDate = new Date(e.date);
         const cached = eventHasAnyCached(e);
-        // "past" gates the click handler. An event is clickable when its
-        // date has passed OR when ANY session of it is already cached
-        // (= weekend has begun even if the headline race date is still
-        // in the future, e.g. Monaco Sunday with FP/Q already done).
-        const past = eventDate < now || cached;
         const live = isEventLive(e);
+        const past = eventIsOpenable(e, now, cached, live);
         const cardCls = [
             'gp-card',
             past ? '' : 'upcoming',
             cached ? 'cached' : '',
             live ? 'live' : '',
         ].filter(Boolean).join(' ');
-        const onclick = past ? `onclick="toggleEvent(event, ${e.round})"` : '';
+        const onclick = past ? `onclick="F1Unleashed.home.toggleEvent(event, '${e.round}')"` : '';
         const badge = live
             ? '<span class="gp-badge live" title="Session live now">LIVE</span>'
             : cached
@@ -595,22 +912,21 @@ function renderScheduleCards(year, events) {
                     <span class="gp-round">${e.round}</span>
                     ${badge}
                 </div>
-                <div class="gp-name">${escapeHtml(e.name)}</div>
-                <div class="gp-loc">${escapeHtml(e.location)}, ${escapeHtml(e.country)}</div>
-                <div class="gp-date">${escapeHtml(eventDateRange(e))}</div>
+                <div class="gp-name">${F1Unleashed.ui.escapeHtml(e.name)}</div>
+                <div class="gp-loc">${F1Unleashed.ui.escapeHtml(e.location)}, ${F1Unleashed.ui.escapeHtml(e.country)}</div>
+                <div class="gp-date">${F1Unleashed.ui.escapeHtml(eventDateRange(e))}</div>
+                ${trackThumbHtml(year, e)}
             </div>
         `;
     }
     grid.innerHTML = html;
+    loadTrackMaps(year, events);
 }
 
-// Event date range from the first → last session in the sessions list
-// (e.g. "Mar 6 – Mar 8" for a Fri-Sun race weekend). Falls back to the
-// event-day date when sessions aren't populated.
 function eventDateRange(ev) {
     const fmt = d => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
     const ss = ev.sessions || [];
-    const dates = ss.map(s => s.date_utc ? new Date(s.date_utc + 'Z') : null).filter(d => d && !isNaN(d));
+    const dates = ss.map(s => s.date_utc ? new Date(s.date_utc) : null).filter(d => d && !isNaN(d));
     if (dates.length >= 2) {
         const lo = new Date(Math.min(...dates.map(d => d.getTime())));
         const hi = new Date(Math.max(...dates.map(d => d.getTime())));
@@ -626,53 +942,40 @@ function renderSessionPopoverHtml(year, ev) {
     for (const s of sessions) {
         const entry = sessionCachedEntry(ev, s.name);
         const cached = !!entry;
-        const sd = s.date_utc ? new Date(s.date_utc + 'Z') : null;
+        const sd = s.date_utc ? new Date(s.date_utc) : null;
         const dlabel = sd ? sd.toLocaleString('en-GB', {
             weekday: 'short', day: 'numeric', month: 'short',
             hour: '2-digit', minute: '2-digit', hour12: false,
         }) : '';
         const sessionType = sessionTypeFromName(s.name);
-        // Use the CACHED entry's cache-key (e.g. 2026_1281_Suzuka_11246_Practice_1)
-        // which carries meeting + session F1 keys — the server's session
-        // lookup expects exactly that shape.
-        const openUrl = cached
-            ? `/${sessionType}?session=${encodeURIComponent(entry.name)}`
-            : '';
-        // Button label: "Watch live" if the session is currently
-        // running (live capture in progress), "Replay" if cached,
-        // "Download" otherwise.
+        const openUrl = cached ? sessionHref(sessionType, year, ev, s, entry) : '';
         const isLive = isSessionLive(ev, s);
-        // Future = scheduled but not started yet, not cached, not live — nothing
-        // to download, so fade the row + disable its button (fyxmiVKo).
         const future = !!(sd && sd > new Date() && !cached && !isLive);
+        const liveHref = isLive ? liveHrefFor(year, ev, s, sessionType, entry) : null;
         const action = isLive
-            ? `<a class="ses-btn live" href="${liveHrefFor(year, ev, s, sessionType, entry)}" target="_self">Watch live</a>`
+            ? liveActionHtml(liveHref, `${ev.cache_key || ev.name}-${s.name}`)
             : cached
                 ? `<a class="ses-btn open" href="${openUrl}" target="_self">Replay</a>`
                 : future
                     ? `<button class="ses-btn download" disabled title="Session hasn't started yet">Download</button>`
-                    : `<button class="ses-btn download" onclick="downloadSession(${year}, '${escapeAttr(ev.name)}', '${escapeAttr(s.name)}', this)">Download</button>`;
+                    : `<button class="ses-btn download" onclick="F1Unleashed.home.downloadSession(${year}, '${F1Unleashed.ui.escapeHtml(ev.name)}', '${F1Unleashed.ui.escapeHtml(s.name)}', this)">Download</button>`;
         cards += `
             <div class="session-card${cached ? ' cached' : ''}${future ? ' future' : ''}">
-                <div class="ses-name">${escapeHtml(s.name)}</div>
-                <div class="ses-when">${escapeHtml(dlabel)}</div>
+                <div class="ses-name">${F1Unleashed.ui.escapeHtml(s.name)}</div>
+                <div class="ses-when">${F1Unleashed.ui.escapeHtml(dlabel)}</div>
                 ${renderSessionStatusIcons(entry, year, ev, s)}
                 ${action}
             </div>
         `;
     }
-    // "Download all" over PAST (finished, non-live) sessions only — never the
-    // in-progress live session, never the not-yet-happened future ones. Three
-    // states by how many of those are on disk (CHQlhpkq):
-    //   none cached → "Download all"; some → "Download missing"; all → "Re-download all".
     const now = new Date();
     const pastSessions = (ev.sessions || []).filter(s => {
-        const sd = s.date_utc ? new Date(s.date_utc + 'Z') : null;
+        const sd = s.date_utc ? new Date(s.date_utc) : null;
         return sd && sd <= now && !isSessionLive(ev, s);
     });
     const pastCachedN = pastSessions.filter(s => sessionIsCached(ev, s.name)).length;
     const dlAll = (label, extra, title) =>
-        `<button class="ses-btn download-all" onclick="downloadAllSessions(${year}, '${escapeAttr(ev.name)}', this${extra})" title="${title}">${label}</button>`;
+        `<button class="ses-btn download-all" onclick="F1Unleashed.home.downloadAllSessions(${year}, '${F1Unleashed.ui.escapeHtml(ev.name)}', this${extra})" title="${title}">${label}</button>`;
     let downloadAllBtn;
     if (pastSessions.length === 0) {
         downloadAllBtn = `<button class="ses-btn download-all" disabled title="No finished sessions yet">Download all</button>`;
@@ -691,15 +994,10 @@ function renderSessionPopoverHtml(year, ev) {
     return cards;
 }
 
-// Present/absent status → CSS colour class (green / grey).
 function statusClass(status) {
     return status === 'present' ? 'st-ok' : 'st-absent';
 }
 
-// Per-session status icons (cards): data + audio + weather stacked, each just
-// present (green) or absent (grey) with a tooltip. A re-download button sits
-// next to the data icon for cached sessions (audio can't be re-downloaded, so
-// it never gets one).
 function renderSessionStatusIcons(entry, year, ev, s) {
     const dataS  = (entry && entry.data_status)
         || (entry && entry.has_jsonl ? 'present' : 'absent');
@@ -712,25 +1010,21 @@ function renderSessionStatusIcons(entry, year, ev, s) {
     const wxSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.5 19a4.5 4.5 0 0 0 0-9 6 6 0 0 0-11.6 1.5A3.5 3.5 0 0 0 6.5 19z"/></svg>`;
 
     const tip = (label, st) => `${label} ${st === 'present' ? 'present' : 'absent'}`;
-    // Re-download is offered on cached sessions so a bad/partial capture can be
-    // refreshed from the CDN.
     const dlBtn = entry
-        ? `<button class="ses-redl" title="Re-download timing data" onclick="redownloadSession(${year}, '${escapeAttr(ev.name)}', '${escapeAttr(s.name)}', this)">&#8595;</button>`
+        ? `<button class="ses-redl" title="Re-download timing data" onclick="F1Unleashed.home.redownloadSession(${year}, '${F1Unleashed.ui.escapeHtml(ev.name)}', '${F1Unleashed.ui.escapeHtml(s.name)}', this)">&#8595;</button>`
         : '';
 
-    // Three status icons side-by-side (jsonl / audio / weather); the re-download
-    // button sits BELOW the jsonl icon in its column (8oHiZeIW).
     return `
         <div class="ses-icons">
             <div class="ses-ico-col">
-                <span class="ses-ico ${statusClass(dataS)}" title="${escapeAttr(tip('Timing data', dataS))}">${fileSvg}</span>
+                <span class="ses-ico ${statusClass(dataS)}" title="${F1Unleashed.ui.escapeHtml(tip('Timing data', dataS))}">${fileSvg}</span>
                 ${dlBtn}
             </div>
             <div class="ses-ico-col">
-                <span class="ses-ico ${statusClass(audioS)}" title="${escapeAttr(tip('Audio', audioS))}">${audioSvg}</span>
+                <span class="ses-ico ${statusClass(audioS)}" title="${F1Unleashed.ui.escapeHtml(tip('Audio', audioS))}">${audioSvg}</span>
             </div>
             <div class="ses-ico-col">
-                <span class="ses-ico ${statusClass(wxS)}" title="${escapeAttr(tip('Weather data', wxS))}">${wxSvg}</span>
+                <span class="ses-ico ${statusClass(wxS)}" title="${F1Unleashed.ui.escapeHtml(tip('Weather data', wxS))}">${wxSvg}</span>
             </div>
         </div>
     `;
@@ -738,29 +1032,20 @@ function renderSessionStatusIcons(entry, year, ev, s) {
 
 function sessionTypeFromName(name) {
     const n = (name || '').toLowerCase();
-    if (n.includes('race') && !n.includes('sprint')) return 'race';
+    if ((n.includes('race') || /grand\s+prix/.test(n)) && !n.includes('sprint')) return 'race';
     if (n.includes('sprint qualifying') || n.includes('sprint shootout')) return 'qualifying';
     if (n.includes('sprint')) return 'race';
     if (n.includes('qualifying')) return 'qualifying';
     return 'practice';
 }
 
-function sessionUrlFor(year, ev, session, sessionType) {
-    // Cache-key format used elsewhere: {year}_{round}_{Location}_{Session_Name}
-    const id = `${year}_${ev.round}_${(ev.location||'').replace(/ /g, '_')}_${(session.name||'').replace(/ /g, '_')}`;
-    return `/${sessionType}?session=${encodeURIComponent(id)}`;
-}
-
-// Open / close the session popover. Positioned just under the clicked
-// event card so the rest of the grid stays put. A transparent backdrop
-// catches outside-clicks for dismissal.
-window.toggleEvent = function(evt, round) {
+F1Unleashed.home.toggleEvent = function(evt, round) {
     const existing = document.querySelector('.session-popover');
     const existingBackdrop = document.querySelector('.session-popover-backdrop');
-    const currentRound = existing ? parseInt(existing.dataset.round, 10) : null;
+    const currentRound = existing ? existing.dataset.round : null;
     if (existing) existing.remove();
     if (existingBackdrop) existingBackdrop.remove();
-    if (currentRound === round) return;   // toggle off
+    if (currentRound === round) return;
 
     const ev = currentEvents.find(e => e.round === round);
     if (!ev) return;
@@ -776,12 +1061,9 @@ window.toggleEvent = function(evt, round) {
     pop.className = 'session-popover';
     pop.dataset.round = String(round);
     pop.innerHTML = renderSessionPopoverHtml(currentYear, ev);
-    // Anchor inside the schedule grid so absolute positioning is relative.
     const grid = document.getElementById('scheduleGrid');
     grid.appendChild(pop);
 
-    // Position: just under the clicked card, left-aligned, but clamped
-    // to stay inside the grid.
     const gridRect = grid.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
     const top = (cardRect.bottom - gridRect.top) + 6;
@@ -798,14 +1080,12 @@ function closeSessionPopover() {
     if (p) p.remove();
     if (b) b.remove();
 }
-window.closeSessionPopover = closeSessionPopover;
+F1Unleashed.home.closeSessionPopover = closeSessionPopover;
 
-window.downloadSession = async function(year, eventName, sessionName, btn) {
+F1Unleashed.home.downloadSession = async function(year, eventName, sessionName, btn) {
     btn.disabled = true;
     btn.textContent = 'Downloading…';
     try {
-        // Specific session name (e.g. "Practice 1") — the backend matches on name
-        // and can't disambiguate FP1/FP2/FP3 from the generic "practice".
         const resp = await fetch(`${API_BASE}/livetiming/fetch`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -817,24 +1097,19 @@ window.downloadSession = async function(year, eventName, sessionName, btn) {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         await loadCachedKeys();
         renderScheduleCards(currentYear, currentEvents);
-        refreshCache();
+        F1Unleashed.home.refreshCache();
     } catch (e) {
         btn.disabled = false;
         btn.textContent = 'Retry';
-        console.error(e);
+        F1Unleashed.log.error(e);
     }
 };
 
-// Re-download a session's timing data (force=true), e.g. when the cached
-// live.jsonl is incomplete or corrupted (card).
-window.redownloadSession = async function(year, eventName, sessionName, btn) {
+F1Unleashed.home.redownloadSession = async function(year, eventName, sessionName, btn) {
     btn.disabled = true;
     const prev = btn.innerHTML;
     btn.innerHTML = '…';
     try {
-        // Send the SPECIFIC session name (e.g. "Practice 1"), not the generic
-        // practice/qualifying/race type — the backend matches on session name and
-        // can't disambiguate FP1/FP2/FP3 from "practice".
         const resp = await fetch(`${API_BASE}/livetiming/fetch`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -846,58 +1121,55 @@ window.redownloadSession = async function(year, eventName, sessionName, btn) {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         await loadCachedKeys();
         renderScheduleCards(currentYear, currentEvents);
-        refreshCache();
+        F1Unleashed.home.refreshCache();
         closeSessionPopover();
     } catch (e) {
         btn.disabled = false;
         btn.innerHTML = prev;
-        console.error(e);
+        F1Unleashed.log.error(e);
         alert(`Re-download failed: ${e.message}`);
     }
 };
 
-window.downloadAllSessions = async function(year, eventName, btn, force) {
+F1Unleashed.home.downloadAllSessions = async function(year, eventName, btn, force) {
     btn.disabled = true;
     btn.textContent = 'Downloading…';
     const ev = currentEvents.find(e => e.name === eventName);
     if (!ev) { btn.disabled = false; btn.textContent = 'Download all'; return; }
     const now = new Date();
+    const failed = [];
     for (const s of (ev.sessions || [])) {
-        const sd = s.date_utc ? new Date(s.date_utc + 'Z') : null;
-        if (sd && sd > now) continue;                        // future — nothing to grab yet
-        if (isSessionLive(ev, s)) continue;                  // never bulk-download the live one
-        if (!force && sessionIsCached(ev, s.name)) continue; // "Download missing" skips cached
+        const sd = s.date_utc ? new Date(s.date_utc) : null;
+        if (sd && sd > now) continue;
+        if (isSessionLive(ev, s)) continue;
+        if (!force && sessionIsCached(ev, s.name)) continue;
         try {
-            await fetch(`${API_BASE}/livetiming/fetch`, {
+            const res = await fetch(`${API_BASE}/livetiming/fetch`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     year, meeting_name: eventName,
-                    session_type: s.name,   // specific session name (not the generic type)
-                    force: !!force,         // "Re-download all" re-fetches cached sessions too
+                    session_type: s.name,
+                    force: !!force,
                 }),
             });
-        } catch (e) { console.error(e); }
+            if (!res.ok) {
+                let detail = `HTTP ${res.status}`;
+                try { detail = (await res.json()).detail || detail; } catch (_) {}
+                failed.push(`${s.name}: ${detail}`);
+            }
+        } catch (e) {
+            F1Unleashed.log.error(e);
+            failed.push(`${s.name}: ${e.message}`);
+        }
     }
     await loadCachedKeys();
     renderScheduleCards(currentYear, currentEvents);
-    refreshCache();
+    F1Unleashed.home.refreshCache();
+    if (failed.length) alert(`Download failed for:\n${failed.join('\n')}`);
 };
 
-function escapeHtml(s) {
-    return String(s || '')
-        .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-function escapeAttr(s) {
-    return escapeHtml(s).replace(/'/g, '&#39;');
-}
-
-// =========================================================================
-// Cache panel (sessions + total size)
-// =========================================================================
-
-window.refreshCache = async function() {
+F1Unleashed.home.refreshCache = async function() {
     const listEl = document.getElementById('cachedList');
     const countEl = document.getElementById('cachedCount');
     const sizeEl = document.getElementById('cachedSize');
@@ -906,11 +1178,8 @@ window.refreshCache = async function() {
         const sessions = await fetchJSON(`${API_BASE}/livetiming/cached`);
         countEl.textContent = sessions.length;
         let totalBytes = 0;
-        // Group by event (location) — most-recent event first, sessions
-        // within an event also sorted most-recent first.
         const byEvent = {};
         for (const s of sessions) {
-            // Server returns size as `size_mb` (megabytes).
             const mb = s.size_mb || 0;
             totalBytes += mb * 1024 * 1024;
             const loc = s.location || s.meeting || '?';
@@ -918,8 +1187,6 @@ window.refreshCache = async function() {
             byEvent[loc].push(s);
         }
         sizeEl.textContent = formatBytes(totalBytes);
-        // Event order: latest modified session in each event determines
-        // the event's position.
         const eventsByRecency = Object.keys(byEvent).map(loc => {
             const ss = byEvent[loc];
             const latest = ss.map(s => s.modified || '').sort().slice(-1)[0] || '';
@@ -935,24 +1202,22 @@ window.refreshCache = async function() {
                 const shortName = sessionShortName(fullName);
                 const size = formatBytes((s.size_mb || 0) * 1024 * 1024);
                 return `
-                    <li title="${escapeHtml(fullName)}">
-                        <span class="cache-li-name">${escapeHtml(shortName)}</span>
-                        <span class="cache-li-size">${escapeHtml(size)}</span>
+                    <li title="${F1Unleashed.ui.escapeHtml(fullName)}">
+                        <span class="cache-li-name">${F1Unleashed.ui.escapeHtml(shortName)}</span>
+                        <span class="cache-li-size">${F1Unleashed.ui.escapeHtml(size)}</span>
                         <button class="cache-li-del" title="Delete this session from disk"
-                                onclick="deleteCachedSession('${escapeAttr(s.name)}', this)">×</button>
+                                onclick="F1Unleashed.home.deleteCachedSession('${F1Unleashed.ui.escapeHtml(s.name)}', this)">×</button>
                     </li>
                 `;
             }).join('');
-            // Per-event delete-all: the session cache keys are passed so the
-            // handler can loop the existing per-session DELETE endpoint.
             const keys = sorted.map(s => s.name);
-            const keysAttr = escapeAttr(JSON.stringify(keys));
+            const keysAttr = F1Unleashed.ui.escapeHtml(JSON.stringify(keys));
             return `
                 <div class="cache-event">
                     <div class="cache-event-label">
-                        <span>${escapeHtml(g.loc)}</span>
+                        <span>${F1Unleashed.ui.escapeHtml(g.loc)}</span>
                         <button class="cache-event-del" title="Delete ALL sessions of this event"
-                                onclick='deleteCachedEvent("${escapeAttr(g.loc)}", ${keysAttr}, this)'>×</button>
+                                onclick='F1Unleashed.home.deleteCachedEvent("${F1Unleashed.ui.escapeHtml(g.loc)}", ${keysAttr}, this)'>×</button>
                     </div>
                     <ul>${items}</ul>
                 </div>
@@ -972,7 +1237,6 @@ function formatBytes(n) {
     return `${n.toFixed(n < 10 ? 1 : 0)} ${u[i]}`;
 }
 
-// Short session label for the compact cache list: FP1/FP2/FP3/SQ/Q/S/R.
 function sessionShortName(name) {
     const n = (name || '').toLowerCase();
     if (n.includes('practice 1')) return 'FP1';
@@ -985,7 +1249,7 @@ function sessionShortName(name) {
     return name || '?';
 }
 
-window.deleteCachedSession = async function(sessionName, btn) {
+F1Unleashed.home.deleteCachedSession = async function(sessionName, btn) {
     if (!confirm(`Delete ${sessionName} from disk?\n\n`
                  + `Audio and team radio cannot be re-downloaded later.`)) return;
     btn.disabled = true;
@@ -997,16 +1261,15 @@ window.deleteCachedSession = async function(sessionName, btn) {
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         await loadCachedKeys();
         renderScheduleCards(currentYear, currentEvents);
-        await refreshCache();
+        await F1Unleashed.home.refreshCache();
     } catch (e) {
         btn.disabled = false;
-        console.error(e);
+        F1Unleashed.log.error(e);
         alert(`Delete failed: ${e.message}`);
     }
 };
 
-// Delete EVERY cached session of an event (loops the per-session DELETE).
-window.deleteCachedEvent = async function(label, sessionKeys, btn) {
+F1Unleashed.home.deleteCachedEvent = async function(label, sessionKeys, btn) {
     if (!Array.isArray(sessionKeys) || !sessionKeys.length) return;
     if (!confirm(`Delete ALL ${sessionKeys.length} cached session(s) for ${label}?\n\n`
                  + `Audio and team radio cannot be re-downloaded later.`)) return;
@@ -1018,10 +1281,10 @@ window.deleteCachedEvent = async function(label, sessionKeys, btn) {
         }
         await loadCachedKeys();
         renderScheduleCards(currentYear, currentEvents);
-        await refreshCache();
+        await F1Unleashed.home.refreshCache();
     } catch (e) {
         btn.disabled = false;
-        console.error(e);
+        F1Unleashed.log.error(e);
         alert(`Delete failed: ${e.message}`);
     }
 };

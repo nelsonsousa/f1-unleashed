@@ -1,28 +1,33 @@
 #!/bin/bash
 
 # Formula 1 Live Timing API Service Script
-# Usage: ./f1unleashed.sh {start|stop|restart|status|install}
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 PID_FILE="$APP_DIR/.server.pid"
-LOG_FILE="$APP_DIR/server.log"
 VENV_DIR="$APP_DIR/venv"
-# Interpreter used to create the venv on first run (override with PYTHON=...).
 PYTHON="${PYTHON:-python3.13}"
 
-# Local per-checkout instance overrides (gitignored): PORT, F1_DATA_HOME, etc.
-# `set -a` auto-exports sourced vars so F1_DATA_HOME reaches the app process.
 if [ -f "$APP_DIR/instance.env" ]; then
     set -a; . "$APP_DIR/instance.env"; set +a
 fi
 
-HOST="${HOST:-0.0.0.0}"
-# Exported so the app process (live session monitor) can address its own API.
+HOST="${HOST:-127.0.0.1}"
 export PORT="${PORT:-1950}"
 
-# Create the virtualenv + install dependencies on first run if it's missing, so a
-# fresh checkout starts out-of-the-box (e.g. a separate folder for live capture).
-# No-op once the venv exists.
+rotate_server_log() {
+    [ -f "$1" ] || return 0
+    size=$(wc -c < "$1" | tr -d ' ')
+    [ "$size" -gt 10485760 ] || return 0
+    i=5
+    rm -f "$1.$i"
+    while [ "$i" -gt 1 ]; do
+        prev=$((i - 1))
+        [ -f "$1.$prev" ] && mv "$1.$prev" "$1.$i"
+        i=$prev
+    done
+    mv "$1" "$1.1"
+}
+
 ensure_venv() {
     if [ -x "$VENV_DIR/bin/python" ]; then
         return 0
@@ -60,7 +65,13 @@ start() {
     cd "$APP_DIR"
     ensure_venv || return 1
     source "$VENV_DIR/bin/activate"
-    nohup "$VENV_DIR/bin/python" -m uvicorn app.main:app --host "$HOST" --port "$PORT" > "$LOG_FILE" 2>&1 &
+
+    LOG_DIR="$("$VENV_DIR/bin/python" -c "from app import settings; print(settings.LOG_HOME)")"
+    mkdir -p "$LOG_DIR"
+    LOG_FILE="$LOG_DIR/server.log"
+    rotate_server_log "$LOG_FILE"
+
+    PYTHONFAULTHANDLER=1 nohup "$VENV_DIR/bin/python" -m uvicorn app.main:app --host "$HOST" --port "$PORT" >> "$LOG_FILE" 2>&1 &
     PID=$!
     echo $PID > "$PID_FILE"
     sleep 1
@@ -92,7 +103,6 @@ stop() {
     echo "Stopping server (PID: $PID)..."
     kill "$PID"
 
-    # Wait for graceful shutdown
     for i in {1..10}; do
         if ! ps -p "$PID" > /dev/null 2>&1; then
             echo "Server stopped"
@@ -102,7 +112,6 @@ stop() {
         sleep 1
     done
 
-    # Force kill if still running
     echo "Force killing server..."
     kill -9 "$PID" 2>/dev/null
     rm -f "$PID_FILE"
@@ -126,7 +135,6 @@ status() {
         echo "Server is running (PID: $PID)"
         echo "Listening on http://$HOST:$PORT"
 
-        # Check if actually responding
         if command -v curl > /dev/null 2>&1; then
             if curl -s "http://localhost:$PORT/health" > /dev/null 2>&1; then
                 echo "Health check: OK"

@@ -1,0 +1,47 @@
+{
+  "kind": "live",
+  "fixture": "mini",
+  "year": 2026,
+  "cache_key": "01_Testville",
+  "session": "Race",
+  "transforms": [
+    {
+      "op": "truncate",
+      "lines": 10
+    },
+    {
+      "op": "drop_topic",
+      "topic": "Heartbeat"
+    },
+    {
+      "op": "append_malformed",
+      "kind": "truncated_json"
+    }
+  ],
+  "normalisers": {},
+  "expect": {
+    "first_ts": "2026-07-18T14:00:00.100000+00:00",
+    "last_ts": "2026-07-18T14:00:09+00:00",
+    "placed_at": "2026/01_Testville/Race",
+    "raised": null,
+    "session_info": {
+      "GmtOffset": "01:00:00",
+      "Meeting": {
+        "Location": "Testville",
+        "Name": "Test Grand Prix"
+      },
+      "Name": "Race",
+      "StartDate": "2026-07-18T14:00:00",
+      "Type": "Race"
+    },
+    "topic_counts": {
+      "CarData.z": 1,
+      "RaceControlMessages": 1,
+      "SessionInfo": 1,
+      "TimingData": 1,
+      "TrackStatus": 1,
+      "WeatherData": 2
+    },
+    "yielded_lines": 7
+  }
+}

@@ -1,7 +1,4 @@
-"""B04: seek/connect restore of car positions + current-lap live telemetry from
-the (already-persisted) `position` / `liveTelemetry:*` rows — replacing the
-_raw_telemetry_stream live.jsonl re-scan. Pins the two DB helpers.
-"""
+"""B04 restore."""
 import json
 import tempfile
 import unittest
@@ -16,24 +13,44 @@ class B04Restore(unittest.TestCase):
         self.db = SessionDatabase(self.dir, db_path=self.dir / "b.db")
         self.db.open()
         self.db.save_messages([
-            # position: PARTIAL rows (outage-style — a row carries only the cars
-            # in that Position.z entry), so a single latest row is not the grid.
-            (100, "", "position", json.dumps({"44": [1, 1, 0.1], "63": [2, 2, 0.2]})),
-            (200, "", "position", json.dumps({"44": [3, 3, 0.3]})),   # only 44 moved
-            (300, "", "position", json.dumps({"63": [4, 4, 0.4]})),   # only 63 moved (later)
+            (100, "livePosition:44", json.dumps({"x": 1, "y": 1, "dp": 0.1})),
+            (200, "livePosition:44", json.dumps({"x": 3, "y": 3, "dp": 0.3})),
+            (150, "livePosition:63", json.dumps({"x": 2, "y": 2, "dp": 0.2})),
+            (300, "livePosition:63", json.dumps({"x": 4, "y": 4, "dp": 0.4})),
         ])
 
     def tearDown(self):
         self.db.close()
 
     def test_latest_position_merges_partial_newest_wins(self):
-        # 44 latest @200, 63 latest @300 — merged grid despite partial rows
-        self.assertEqual(self.db.latest_position_per_car(300),
-                         {"44": [3, 3, 0.3], "63": [4, 4, 0.4]})
+        state = self.db.get_state_at(300)
+        self.assertEqual(state["livePosition:44"]["data"], {"x": 3, "y": 3, "dp": 0.3})
+        self.assertEqual(state["livePosition:63"]["data"], {"x": 4, "y": 4, "dp": 0.4})
 
     def test_latest_position_respects_offset(self):
-        self.assertEqual(self.db.latest_position_per_car(150),
-                         {"44": [1, 1, 0.1], "63": [2, 2, 0.2]})
+        state = self.db.get_state_at(150)
+        self.assertEqual(state["livePosition:44"]["data"], {"x": 1, "y": 1, "dp": 0.1})
+        self.assertEqual(state["livePosition:63"]["data"], {"x": 2, "y": 2, "dp": 0.2})
+
+    def test_restore_includes_latest_driver_delta_and_reference(self):
+        self.db.save_messages([
+            (50, "driverReference:44", json.dumps({"DRY": {"full_ms": 90000}, "INTER": None, "WET": None})),
+            (120, "driverDelta:44", json.dumps({"deltaMs": -5})),
+            (180, "driverDelta:44", json.dumps({"deltaMs": 7})),
+            (400, "driverDelta:44", json.dumps({"deltaMs": 9})),
+        ])
+        state = self.db.get_state_at(300)
+        self.assertEqual(state.get("driverDelta:44"), {"data": {"deltaMs": 7}, "offset_ms": 180})
+        self.assertEqual(state.get("driverReference:44"),
+                         {"data": {"DRY": {"full_ms": 90000}, "INTER": None, "WET": None}, "offset_ms": 50})
+
+    def test_restore_still_excludes_telemetry(self):
+        self.db.save_messages([
+            (100, "telemetryLap:44:1", json.dumps({})),
+            (100, "liveTelemetry:44", json.dumps({})),
+        ])
+        state = self.db.get_state_at(300)
+        self.assertEqual([t for t in state if t.startswith(("telemetryLap:", "liveTelemetry:"))], [])
 
 
 if __name__ == "__main__":

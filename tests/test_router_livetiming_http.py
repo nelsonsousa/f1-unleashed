@@ -1,9 +1,4 @@
-"""WB-7 — HTTP-level contract tests for app/routers/livetiming.py.
-
-livetiming_fetcher and session_manager are module singletons imported into
-the router; patched there directly. Nothing here touches the real F1 CDN
-or the local cache on disk.
-"""
+"""Router livetiming http."""
 import unittest
 from unittest import mock
 
@@ -55,19 +50,13 @@ class FetchSessionEndpoint(unittest.TestCase):
                            start_date=None, end_date=None, gmt_offset="+03:00")
         return meeting, session
 
-    def test_session_not_found_falls_through_to_500(self):
-        # FINDING (not fixed here — test-only diff): fetch_session's inner
-        # `raise HTTPException(404, ...)` has no `except HTTPException: raise`
-        # guard before the generic `except Exception` handler (unlike e.g.
-        # races.py's endpoints, which do have that guard), so the 404 is
-        # caught and re-wrapped as a 500. Asserting the actual current
-        # behavior here; see test-plan notes for the fix recommendation.
+    def test_session_not_found_returns_404(self):
         with mock.patch.object(livetiming_router.livetiming_fetcher,
                                 "get_session_by_name", mock.AsyncMock(return_value=None)):
             r = self.client.post("/api/v1/livetiming/fetch", json={
                 "year": 2026, "meeting_name": "Nowhere", "session_type": "Race",
             })
-        self.assertEqual(r.status_code, 500)
+        self.assertEqual(r.status_code, 404)
         self.assertIn("Session not found", r.json()["detail"])
 
     def test_already_cached_short_circuits_fetch(self):

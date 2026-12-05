@@ -1,27 +1,21 @@
 # Dockerised test environments
 
-WB-11 (Trello [YVCb5HAF](https://trello.com/c/YVCb5HAF)). This is the foundation the card
-asked for: reliable, containerised unit + integration testing, plus one working, verified
-example of the "test end-to-end against the live replica" pattern using the SignalR
-simulator (`repos/sim`). It is deliberately **not** the full multi-OS/multi-browser matrix —
-see "Not covered" below for why, and what's actually needed to build that out.
+Containerised unit + integration testing: the image is built fresh from `requirements.txt` +
+`requirements-dev.txt` every time, so "works in the container" means "works from a clean
+install," not "works because of whatever state this particular venv happens to be in today."
 
 ## Why this exists
 
-This session (and others before it) has repeatedly hit stale-shebang and other host-venv
-drift issues running the test suite directly against `repos/dev`'s venv. A container sidesteps
-that whole class of problem: the image is built fresh from `requirements.txt` +
-`requirements-dev.txt` every time, so "works in the container" means "works from a clean
-install," not "works because of whatever state this particular venv happens to be in today."
+This project has repeatedly hit stale-shebang and other host-venv drift issues running the
+test suite directly against the development checkout's venv. A container sidesteps
+that whole class of problem.
 
 ## What's here
 
 ```
 docker-compose.test.yml        # the whole thing, at the repo root
-docker/pytest.Dockerfile       # python unit + integration suite, also reused for e2e-smoke
+docker/pytest.Dockerfile       # python unit + integration suite
 docker/node-tests.Dockerfile   # node --test tests/*.mjs (frontend unit tests)
-docker/e2e-fixtures/           # tiny synthetic CDN session for the sim to replay
-docker/e2e/test_sim_connectivity_smoke.py   # the one e2e smoke test
 ```
 
 ## Running the unit + integration suite (Python)
@@ -35,21 +29,7 @@ This runs the exact same command `.github/workflows/ci.yml`'s `unit-tests` job r
 (`pytest --cov=app --cov-report=term`), against the exact same `requirements.txt` +
 `requirements-dev.txt` a fresh clone would install — so a pass here is a real CI-equivalent
 pass, not an approximation. It covers `tests/unit/`, `tests/integration/`, `tests/regression/`,
-and every top-level `tests/test_*.py` file (everything pytest discovers is a real unittest-
-or pytest-style test in this project's real suite, nothing new was invented for Docker's
-sake).
-
-**Verified 2026-08-19** (host baseline, since this session's Docker daemon was unreachable —
-see "What could not be verified" below): `./venv/bin/python -m pytest tests -q` →
-**774 passed, 2 failed, 6 xfailed** in 257s. The 2 failures
-(`tests/test_router_livetiming_stream_http.py::WebsocketSessionEndpoint::
-test_connect_and_forward_command_to_engine` and `test_non_object_command_is_ignored_not_fatal`)
-are pre-existing, unrelated to this card (`FakeEngine.add_client() got an unexpected keyword
-argument 'start_at_zero'` — a test double out of sync with the real engine's signature), and
-not something this card's scope covers fixing. The container runs the identical
-`requirements.txt`-pinned dependency set and the identical pytest invocation, so it is
-expected to reproduce this exact result, not a different one — there is nothing in the
-Dockerfile that changes test behaviour, only where it runs.
+and every top-level `tests/test_*.py` file.
 
 ## Running the JS test suite
 
@@ -58,107 +38,132 @@ docker compose -f docker-compose.test.yml build node-tests
 docker compose -f docker-compose.test.yml run --rm node-tests
 ```
 
-**Verified 2026-08-19** (host baseline): `node --test tests/*.mjs` → **67 pass, 0 fail**. This
-image only needs `static/js/*.js` and `tests/*.mjs` (the tests read the source directly and
-wrap it in `new Function(...)`, per the pattern in `tests/test_settings_schema.mjs`) — no
+This image only needs `static/js/*.js` and `tests/*.mjs` (the tests read the source directly
+and wrap it in `new Function(...)`, per the pattern in `tests/test_settings_schema.mjs`) — no
 npm install, no `package.json`, nothing to drift.
-
-## Running the e2e smoke test (against the sim)
-
-```bash
-docker compose -f docker-compose.test.yml --profile e2e up --build \
-    --abort-on-container-exit --exit-code-from e2e-smoke
-```
-
-This brings up two extra services, gated behind the `e2e` compose profile so they never run
-as part of the default `docker compose up`:
-
-- **`sim`** — built from source, from the sibling `repos/sim` checkout (`build.context:
-  ../sim`). Serves a tiny synthetic CDN session (`docker/e2e-fixtures/2026/
-  9999_Docker-Smoke-CDN/1_Practice/`, five messages: `TrackStatus`, `WeatherData`, two
-  `TimingData`, terminal `SessionStatus`) over the sim's real SignalR-compatible protocol.
-- **`e2e-smoke`** — reuses the `pytest` image unmodified (it already has every runtime dep
-  the app's real `F1SignalRClient` needs — `signalrcore`, `websockets`, `requests`) and runs
-  `docker/e2e/test_sim_connectivity_smoke.py`.
-
-That one test:
-1. Points the app's settings at the sim (`endpoints.f1LivetimingBase`), the same
-   `settings.json` key a human would edit in the settings dialog per `repos/sim/README.md`.
-2. Confirms the sim can see the fixture session over its control API.
-3. Configures (but does not yet start) the broadcast.
-4. Constructs the app's **real** `F1SignalRClient` (`app/services/signalr_client.py` —
-   nothing about this test reimplements or mocks that class) and starts it.
-5. Only once the client reports `connected` does it call `POST /api/broadcast/start` — see
-   "A real bug this test caught" below for why that ordering matters.
-6. Drains the client's message queue and asserts on specific, real content: every expected
-   topic actually arrived, the terminal `SessionStatus`/`Ends` marker was seen, and the
-   client's own `live.jsonl` cache file on disk has the same content.
-
-### A real bug this test caught, while building it
-
-The first version configured the sim with `start_at: "now"` before the client had connected.
-Running it for real (not just reading the code) showed **3 messages received instead of 5** —
-the sim starts a fixed feed the moment it's told to, and a client that connects a few hundred
-milliseconds late (real negotiate + websocket handshake time) simply misses whatever was
-already sent, same as a real live feed does not replay history to a client that joins late.
-Fixed by configuring without `start_at`, waiting for the client's own `connected` status, and
-only then calling `/api/broadcast/start`. Left as a comment in the test itself so this isn't
-lost.
 
 ## Not covered (and why)
 
-- **Multi-OS matrix.** Not built. Docker's own container OS (Debian slim /
-  Alpine here) already gives OS-independence from whatever the *host* is running — that's
-  the actual value "run tests in Docker" gets you for a project with no OS-specific code
-  paths, and this project doesn't have any that the test suite exercises differently by host
-  OS. A genuine multi-OS matrix (multiple base images, e.g. testing against different Python
-  minor versions, or Windows-specific code paths if the app ever grows any) is real work with
-  a real cost, and nothing in this card's scoping or this project's `CLAUDE.local.md` names a
-  concrete reason to pay it right now. If one shows up (e.g. `f1unleashed.ps1`/`.bat`
-  behaviour needs testing, or a dependency needs pinning per-platform), it's an easy
-  extension: add a second `pytest.Dockerfile` variant with a different `FROM` line and a
-  matrix in `docker-compose.test.yml`, not a redesign.
+- **Multi-OS matrix.** Not built. Docker's own container OS already gives OS-independence
+  from whatever the *host* is running, and this project has no OS-specific code paths the
+  test suite exercises differently by host OS.
 - **Browser testing.** Not built. This app's frontend has no automated browser test harness
-  today (confirmed against this session's own history and `tests/*.mjs`'s
-  source-extraction-based approach, which deliberately avoids needing a real browser/DOM).
-  Building one (Playwright/Selenium + a browser image or `--profile browsers` service) is a
-  separate, non-trivial piece of work — picking a framework, writing the first real browser
-  test, deciding what "critical user journey" means for this app — and doing it inside this
-  card would mean guessing at scope nobody asked for yet. Real gap, tracked here explicitly
-  rather than quietly skipped.
-- **A full e2e test suite.** Only one smoke test exists. It proves the pattern (real app
-  client, real sim, real network hop, real message assertions) works end-to-end; extending it
-  to more scenarios (multiple sessions, reconnect/backoff behaviour, race-mode delay bursts,
-  auth-token paths) is direct, low-risk follow-up now that the harness exists — each new case
-  is a new fixture + a new test function, not new infrastructure.
-- **CI integration.** Explicitly out of scope for this card (paired with the not-yet-started
-  "CI/CD workflows" card). Nothing here touches `.github/workflows/ci.yml`.
+  today; `tests/*.mjs`'s source-extraction-based approach deliberately avoids needing a real
+  browser/DOM.
+- **End-to-end testing against a live-timing simulator.** Previously built as an `e2e`
+  compose profile against a sibling `repos/sim` checkout; removed since that checkout isn't
+  part of this project's environment and the profile was never wired into CI.
+- **CI integration.** Nothing here touches `.github/workflows/ci.yml`; this harness is a
+  local, human-run tool.
 
-## What could not be verified in this session
+## Batch verification image (card 972)
 
-The sandboxed environment this session ran in could not launch Docker Desktop (`open -a
-Docker` failed with a RunningBoard/launch-services error, and no alternative daemon —
-Colima, a raw `dockerd` socket — was available), so **no `docker build` or `docker compose
-up` was actually executed**. `docker compose -f docker-compose.test.yml config` (and
-`--profile e2e config`) were run and confirm both YAML files are syntactically valid and the
-profile gating behaves as intended (default profile shows only `pytest`/`node-tests`; `e2e`
-profile adds `sim`/`e2e-smoke` with the fixture volume mount, healthcheck, and `depends_on`
-wired correctly).
+One command that runs the whole suite once against a pinned commit and a baseline, replays
+manipulated feeds, and writes a single report, instead of verifying change by change. The image
+is purpose built: its ENTRYPOINT is the runner, there is no shell to drive, and everything it
+produces lands in one mounted folder (default `/out` inside the container).
 
-What **was** verified for real, standing in for the container run:
-- The exact commands each Dockerfile's `CMD` runs (`pytest --cov=app --cov-report=term`,
-  `node --test tests/*.mjs`) were run directly against this worktree's host venv/Node — see
-  the pass/fail counts above.
-- The e2e smoke test's actual logic was run for real against a locally-started sim instance
-  (`uvicorn app.main:app` on the host, pointed at `docker/e2e-fixtures` via
-  `SIM_CDN_DATA_ROOT`) — this is the same code that runs inside `docker/e2e/
-  test_sim_connectivity_smoke.py`, just not inside a container, and it passed twice in a row
-  after the connect-before-start fix above.
+```
+docker/batch.Dockerfile       python 3.13 + node 22 + git + curl + ffmpeg, non-root, requirements baked in
+docker/batch/run.sh           host wrapper (primary entry point)
+docker/batch/                 runner, report, gates.json, feeds, fixtures, scenarios, expectations
+docker-compose.test.yml       `batch` service (profile `batch`), same thing with the mounts spelled out
+```
 
-This is a real, named limitation, not a claim of "should work." The Dockerfiles and compose
-file were reviewed by hand and follow this project's own conventions (non-root runtime user,
-pinned base images, `.dockerignore` to keep `venv`/`log`/`docs` out of the build context), but
-an actual `docker build` has not run in this session. Whoever runs this first for real should
-expect it to work (nothing in it is exotic — standard `python:3.13-slim`/`node:22-alpine`
-images, standard `pip install -r requirements.txt`) but should not treat this note as "already
-verified."
+System libraries: the image apt-installs `libcairo2`, which `cairosvg` (via `cairocffi`) loads at import time; without it every test that imports `app.main` fails at collection with `OSError: no library called "cairo-2" was found`. `tests/test_972_batch_native_deps.py` keeps the apt line in step with `requirements*.txt`. `docker/pytest.Dockerfile` installs it too.
+
+### Run it
+
+```bash
+cd /path/to/any/worktree/of/the/repo
+docker/batch/run.sh --build --commit 4d0b72b --baseline 6f2db4e --out ./batch-out
+```
+
+`--build` builds the image first (tagged `f1unleashed-batch`); leave it out once built. The commit
+is a runtime argument, so testing another commit needs no rebuild. The wrapper mounts the repo's
+git common directory read-only at `/repo.git` (a worktree's own `.git` file points at a host
+path that does not exist in the container) and `--out` at `/out`, runs with `--network none`,
+`--cpus 4` and `--memory 6g` (override with `--cpus`, `--memory`), and as your uid/gid so the
+output files are yours. The last line it prints is the absolute host path of the output folder,
+which you can move into the workspace as a unit.
+
+Compose equivalent:
+
+```bash
+BATCH_GIT_DIR="$(git rev-parse --path-format=absolute --git-common-dir)" \
+BATCH_COMMIT=4d0b72b BATCH_OUT="$PWD/batch-out" BATCH_UID="$(id -u)" BATCH_GID="$(id -g)" \
+docker compose -f docker-compose.test.yml run --rm batch
+```
+
+`run.sh` resolves `--commit` and `--baseline` to full SHAs on the host, in the directory it is run from, so `HEAD` means that checkout's HEAD. `--commit=REF` and `--baseline=REF` are resolved the same way; abbreviated option names are rejected. Compose does no resolving and `BATCH_COMMIT` defaults to empty (so the `pytest` and `node-tests` services are unaffected when it is unset): pass a SHA (`$(git rev-parse HEAD)`) for the `batch` service. The runner exits 2 with a message when the commit is empty or is the literal word `HEAD`, because the container only sees the shared git dir, whose HEAD belongs to the main checkout.
+
+### Arguments
+
+| Argument | Meaning |
+|---|---|
+| `--commit REF` | Commit under test. Resolved to a full SHA first; an unknown ref exits 2 before any test runs. |
+| `--baseline REF` | Baseline, default read from `docker/batch/gates.json` (`6f2db4e`). |
+| `--no-baseline-run` | Skip the baseline test run and diff failing sets against the stored lists in `docker/batch/expectations/` (about half the CPU). Project-coverage gate is then not measured. |
+| `--update-expectations` | Write the baseline's failing sets to `<out>/expectations/` for review; copy them over `docker/batch/expectations/` and commit. |
+| `--allow-req-drift` | Run even if the commit's `requirements*.txt` differ from the ones baked into the image. Default is exit 2 with `REQUIREMENTS DRIFT: rebuild the image`. |
+| `--skip-scenarios` | Skip feed scenarios. |
+| `--cpus N`, `--memory M`, `--out DIR`, `--image NAME` | Wrapper only. |
+
+Exit codes: 0 every measured gate passed; 1 a gate failed (named in the report and on the last
+output line); 2 usage or infrastructure error (bad ref, requirements drift, runner crash).
+Thresholds live only in `docker/batch/gates.json`.
+
+### Output folder
+
+```
+report.md                 the consolidated report (same headings as the manual consolidated run)
+coverage-baseline.json    project coverage, delta and per-file percentages
+raw/commit/, raw/baseline/   pytest.xml, pytest.out.txt, node.tap, coverage.json per tree
+error.txt                 only when the run died
+expectations/             only with --update-expectations
+```
+
+### How the commit is pinned
+
+Both trees are exported with `git archive` from the mounted git objects, never from a working
+tree, so uncommitted or untracked files on the host cannot reach the tested tree. Patch coverage
+is diffed SHA to SHA from the same git directory. After the run, every exported file is hashed
+against `git ls-tree` and any change is a failed gate (`Tree integrity`).
+
+### Adding a scenario
+
+A scenario is a directory `docker/batch/scenarios/<name>/scenario.json`; rebuild the image to
+bake it in.
+
+- live.jsonl: `{"kind": "live", "fixture": "<dir under fixtures/live>", "year": 2026, "cache_key": "01_Testville", "session": "Race", "transforms": [...], "normalisers": {...}, "expect": {...}}`.
+  Put the capture at `docker/batch/fixtures/live/<fixture>/live.jsonl` (small, scrubbed, no
+  credentials). Transforms, applied in order: `truncate {lines}`, `drop_topic {topic, match_z}`,
+  `append_malformed {kind: truncated_json|not_json|nul_byte, trailing_newline}`,
+  `corrupt_line {index}`. The file is placed where the app reads it
+  (`<data home>/cache/<year>/<cache_key>/<Session>/live.jsonl`, via `event_key_service.session_path`)
+  and read with the app's own `file_reader`.
+- Golden messages: a `live` scenario with `"process": true` also runs the placed file through the app's
+  `SessionPreProcessor` and compares every output row, in write order, as `expect.messages`
+  (`[offset_ms, topic, data]`). `scenarios/golden_mini` covers the 12 line `mini` fixture only. When a
+  processing change is intended, re-run the driver, review the diff and paste the new output into `expect`.
+- ICS calendar: `{"kind": "ics", "ics_mode": "valid|empty|garbage|error500|unreachable", "year": 2026, ...}`.
+  A loopback server in the container serves `docker/batch/fixtures/ics/*.ics`; the runner points
+  `endpoints.f1CalendarIcsUrl` at it through a one-key `settings.json` and calls
+  `calendar_service.refresh_store`. Switching mode is only this field.
+- `expect` is the normalised output of a known-good run. `normalisers` supports `drop` (dotted
+  paths, `*` wildcard), `sort` and `regex` rules so ports, temp paths and timestamps compare
+  equal. Run the same driver by hand (`python docker/batch/feeds/scenario_live.py --help`) to
+  produce the first expectation, then review it like any other diff.
+
+### Not covered (and why)
+
+- Browser (playwright based) tests: not exercised in the image.
+- A real live session: only recorded captures are replayed.
+- `real_data` tests.
+- JS coverage (`scripts/js_coverage.sh`): needs c8 and a browser probe, a follow-up.
+- Golden comparison on a real capture: only the small synthetic fixture has one, so telemetry, position,
+  lap and calibration processors are not covered by it.
+- Calendar fault tests from card 973 are not written here; the ICS server and
+  `feeds/scenario_ics.py` driver are the hook they can use.
+- Building and running the image itself was never done in the container that authored it
+  (no Docker there); the first host run is the build verification.

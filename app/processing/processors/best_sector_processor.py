@@ -1,18 +1,4 @@
-"""
-Best-Sector Processor — each driver's fastest S1/S2/S3 + its band colour.
-
-Subscribes to: driverSectors:{num}   [{value, overallFastest, personalFastest} x3]
-Emits:
-  driverBestSectors:{num}       [v1, v2, v3]   best sector time strings (or None)
-  driverBestSectorColour:{num}  [c1, c2, c3]   band colour vs the session-best sector
-
-The best sector is the driver's MINIMUM time per sector across the session (updated
-whenever a driver posts a quicker sector). Colours reuse the same delta bands as the
-live sector colours: purple = the session-fastest sector, then blue/green/yellow/
-orange/red by Δ to the overall-fastest best sector. When the session best moves, the
-whole field is recoloured. The client shows these when a sector column is toggled to
-its "best" mode; they run in EVERY session type (the reference is always best-overall).
-"""
+"""Best sector processor."""
 
 from datetime import datetime
 from typing import Any, Optional
@@ -25,28 +11,24 @@ def _parse_sector_ms(v: Any) -> Optional[int]:
     if not isinstance(v, str) or not v.strip():
         return None
     try:
-        return round(float(v) * 1000)   # sector strings are seconds, e.g. "25.108"
+        return round(float(v) * 1000)
     except ValueError:
         return None
 
 
 class BestSectorProcessor(Processor):
-    """Per-driver fastest sector time + band colour vs the session-best sector."""
+    """Best sector processor."""
 
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)
-        self._best_ms: dict[str, list] = {}       # num -> [ms|None x3]  personal best per sector
-        self._best_str: dict[str, list] = {}      # num -> [str|None x3] the winning value string
-        self._overall: list = [None, None, None]  # session-best per sector (min across field)
-        self._emitted_v: dict[str, tuple] = {}    # dedup values
-        self._emitted_c: dict[str, tuple] = {}    # dedup colours
+        self._best_ms: dict[str, list] = {}
+        self._best_str: dict[str, list] = {}
+        self._overall: list = [None, None, None]
+        self._emitted_v: dict[str, tuple] = {}
+        self._emitted_c: dict[str, tuple] = {}
 
     def subscribe(self) -> None:
-        self._bus.on("*", self._handle)
-
-    def _handle(self, topic: str, data: Any, clock_time: datetime) -> None:
-        if topic.startswith("driverSectors:"):
-            self._on_sectors(topic.split(":", 1)[1], data, clock_time)
+        self._bus.on("driverSectors:*", self._on_sectors, priority=1)
 
     def _on_sectors(self, num: str, data: Any, clock_time: datetime) -> None:
         if not isinstance(data, list):
@@ -73,14 +55,14 @@ class BestSectorProcessor(Processor):
         if improved:
             self._emit_values(num, clock_time)
         if overall_improved:
-            for n in list(self._best_ms):            # session best moved → recolour field
+            for n in list(self._best_ms):
                 self._emit_colour(n, clock_time)
         elif improved:
             self._emit_colour(num, clock_time)
 
     def _band(self, delta_ms: int) -> str:
         if delta_ms <= 0:
-            return "purple"                          # holds the session-fastest sector
+            return "purple"
         s = delta_ms / 1000.0
         if s < 0.1:
             return "blue"

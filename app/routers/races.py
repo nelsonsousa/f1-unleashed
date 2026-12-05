@@ -1,51 +1,60 @@
 import json
 import logging
+import os
+import stat
 from datetime import datetime, timedelta, timezone
 
-import aiohttp
 import pandas as pd
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import Response
-from app.services.f1_service import get_event_schedule, get_session
+from app import settings
+from app.config import CACHE_DIR
+from app.services.f1_service import get_event_schedule
+from app.services.calendar_service import get_available_years, refresh_store
+from app.services import event_key_service, session_poller
+from app.services.live_capture import live_capture
+from app.services.event_key_service import (
+    event_path, resolve_round_keys, resolve_round_key_by_location,
+)
 
 logger = logging.getLogger(__name__)
 
-LIVETIMING_SESSION_INFO_URL = "https://livetiming.formula1.com/static/SessionInfo.json"
 
-# Cached archive status to avoid hitting F1 API on every next-session call
-_archive_status_cache: dict = {"status": None, "checked_at": 0}
-
-# SessionInfo.SessionStatus values that indicate an active session
-LIVE_STATUSES = {"Started", "Aborted"}
-
-# How long after a session's scheduled start it may still be offered as the
-# countdown target before being treated as in-progress/finished (see
-# get_next_session). Covers the gap before live-detection picks the session up.
-STARTED_GRACE = timedelta(minutes=10)
+def _started_grace() -> timedelta:
+    """Started grace."""
+    minutes = settings.get("races.startedGraceMinutes", 10)
+    try:
+        minutes = float(minutes) if minutes is not None else 10
+    except (TypeError, ValueError):
+        minutes = 10
+    return timedelta(minutes=minutes)
 
 router = APIRouter()
 
 
-def _find_round_for_location(location: str) -> int:
-    """Look up the round number for a location from the current year's schedule."""
-    if not location:
-        return 0
+def _find_round_key_for_location(location: str) -> str:
+    """Find round key for location."""
     try:
         current_year = datetime.now(timezone.utc).year
-        schedule = get_event_schedule(current_year, include_testing=True)
-        location_lower = location.lower()
-        for _, event in schedule.iterrows():
-            event_location = str(event.get("Location", "")).lower()
-            if event_location == location_lower:
-                round_num = event.get("RoundNumber")
-                return int(round_num) if pd.notna(round_num) else 0
+        return resolve_round_key_by_location(current_year, location) or ""
     except Exception as e:
-        logger.warning(f"Failed to find round for location '{location}': {e}")
-    return 0
+        logger.warning(f"Failed to find round_key for location '{location}': {e}")
+        return ""
+
+
+def _event_key_for_location(location: str) -> str | None:
+    try:
+        current_year = datetime.now(timezone.utc).year
+        resolved = event_key_service.ensure_live_event_folder(
+            current_year, location, now=datetime.now(timezone.utc))
+        if resolved:
+            return resolved["cache_key"]
+    except Exception as e:
+        logger.warning(f"Failed to resolve event key for location '{location}': {e}")
+    return None
 
 
 def _parse_session_date(event, session_index: int) -> datetime | None:
-    """Extract timezone-naive UTC datetime for a session from the schedule."""
     date_utc_key = f"Session{session_index}DateUtc"
     date_key = f"Session{session_index}Date"
 
@@ -61,37 +70,13 @@ def _parse_session_date(event, session_index: int) -> datetime | None:
     return session_date
 
 
-def _is_session_archived() -> bool:
-    """Check if the current F1 session archive is complete.
-
-    Caches the result for 60s to avoid hammering the F1 API.
-    """
-    import time, requests
-    now = time.time()
-    if now - _archive_status_cache["checked_at"] < 60:
-        return _archive_status_cache["status"] == "Complete"
-    try:
-        resp = requests.get(LIVETIMING_SESSION_INFO_URL, timeout=3)
-        text = resp.text
-        if text.startswith('\ufeff'):
-            text = text[1:]
-        data = json.loads(text)
-        status = (data.get("ArchiveStatus") or {}).get("Status", "")
-        _archive_status_cache["status"] = status
-        _archive_status_cache["checked_at"] = now
-        return status == "Complete"
-    except Exception:
-        return False
-
-
 @router.get("/schedule/next-session")
 def get_next_session():
-    """Get the next upcoming F1 session for countdown display."""
+    """Get next session."""
     try:
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         current_year = now.year
 
-        # Get schedule including testing events
         schedule = get_event_schedule(current_year, include_testing=True)
 
         for _, event in schedule.iterrows():
@@ -106,37 +91,21 @@ def get_next_session():
                 if session_date is None:
                     continue
 
-                # The countdown target is the next session that hasn't started
-                # yet, plus a short grace window after the scheduled start so the
-                # brief gap before live-detection kicks in still reads as
-                # "starting soon". Beyond the grace window, a session that
-                # started but never showed up as live (already finished, or a
-                # flaky live check) must NOT keep the home page stuck on
-                # "starting soon…" for hours — skip it and move on.
-                if session_date <= now - STARTED_GRACE:
+                if session_date <= now - _started_grace():
                     continue
-                # Within the grace window but already archived = finished — skip.
-                if session_date <= now and _is_session_archived():
-                    continue
-
-                is_testing = event.get('EventFormat') == 'testing'
-                display_name = session_name
-                if is_testing:
-                    display_name = f"Day {i}"
 
                 return {
                     "event_name": event["EventName"],
-                    "session_name": display_name,
+                    "session_name": session_name,
                     "session_type": session_name,
                     "session_date": session_date.isoformat() + "Z",
                     "started": session_date <= now,
                     "round": int(event["RoundNumber"]) if pd.notna(event.get("RoundNumber")) else 0,
-                    "is_testing": is_testing,
+                    "is_testing": False,
                     "country": event.get("Country", ""),
                     "location": event.get("Location", ""),
                 }
 
-        # No upcoming sessions found
         raise HTTPException(status_code=404, detail="No upcoming sessions found")
 
     except HTTPException:
@@ -145,87 +114,92 @@ def get_next_session():
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/schedule/live-session")
-async def get_live_session():
-    """Check F1 livetiming API for an active session.
+@router.get("/schedule/live-capture")
+def get_live_capture():
+    """Get live capture."""
+    info = session_poller.active_capture.get("info")
+    if (not info or not session_poller.active_capture.get("session_id")
+            or not live_capture.is_signalr_connected()):
+        return Response(status_code=204)
+    session_type = live_capture.get_session_type(session_poller.active_capture["session_id"])
+    return {
+        **info,
+        "session_type": session_type,
+        "page": session_poller.page_for(session_type),
+        "round": _find_round_key_for_location(info.get("location", "")),
+    }
 
-    Fetches SessionInfo.json from the F1 static API.
-    Returns session info if a session is currently live, or 204 if not.
-    """
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(LIVETIMING_SESSION_INFO_URL, timeout=aiohttp.ClientTimeout(total=5)) as resp:
-                if resp.status != 200:
-                    raise HTTPException(status_code=502, detail="F1 livetiming API unavailable")
-                text = await resp.text()
-                if text.startswith('\ufeff'):
-                    text = text[1:]
 
-        data = json.loads(text)
+@router.get("/schedule/connection-status")
+def get_connection_status():
+    return {"status": session_poller.connection_status()}
 
-        session_status = data.get("SessionStatus", "")
-        archive_status = (data.get("ArchiveStatus") or {}).get("Status", "")
 
-        # A session is live if the archive is being generated (stream active)
-        # or status is Started/Aborted. Once archived ("Complete"), it's over.
-        is_live = (archive_status == "Generating"
-                   or (session_status in LIVE_STATUSES and archive_status != "Complete"))
-
-        if not is_live:
-            return Response(status_code=204)
-
-        meeting = data.get("Meeting", {})
-        session_type = data.get("Type", "")
-        session_name = data.get("Name", "")
-        location = meeting.get("Location", "")
-
-        # Determine page route
-        page = "practice"
-        lower_type = session_type.lower()
-        if "qualifying" in lower_type or "shootout" in lower_type:
-            page = "qualifying"
-        elif lower_type in ("race", "sprint"):
-            page = "race"
-
-        # Look up round number from schedule
-        round_number = _find_round_for_location(location)
-
-        return {
-            "is_live": True,
-            "event_name": meeting.get("OfficialName", meeting.get("Name", "")),
-            "session_name": session_name,
-            "session_type": session_type,
-            "location": location,
-            "round": round_number,
-            "meeting_key": meeting.get("Key"),
-            "session_key": data.get("Key"),
-            "country": (meeting.get("Country") or {}).get("Name", ""),
-            "page": page,
-            "path": data.get("Path", ""),
-        }
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.warning(f"Failed to check F1 livetiming API: {e}")
-        raise HTTPException(status_code=502, detail="Failed to check F1 livetiming API")
+@router.post("/schedule/check-now")
+async def check_now():
+    """Check now."""
+    return await session_poller.check_now()
 
 
 @router.get("/years")
-def get_available_years():
-    """Get list of available years with F1 data (2018 to current year)."""
-    current_year = datetime.now().year
-    years = list(range(current_year, 2017, -1))
-    return {"years": years}
+def get_years():
+    """Get years."""
+    return {"years": get_available_years()}
+
+
+_FLAGS_CACHE: dict = {}
+_FLAGS_CACHE_MAX = 256
+
+
+def _regular_stat(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _read_calibrated(path) -> bool:
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            return False
+        meta = json.loads(fh.read())
+    return isinstance(meta, dict) and isinstance(meta.get("calibration"), dict)
+
+
+def _track_flags(year: int, cache_key: str | None) -> dict:
+    flags = {"track_map": False, "calibrated": False}
+    if not cache_key:
+        return flags
+    try:
+        folder = event_path(CACHE_DIR, year, cache_key)
+        if _regular_stat(folder / "trackMap.svg") is None:
+            return flags
+        flags["track_map"] = True
+        meta_path = folder / "trackMetadata.json"
+        st = _regular_stat(meta_path)
+        if st is None:
+            return flags
+        key = (str(meta_path), st.st_mtime_ns, st.st_size)
+        if key in _FLAGS_CACHE:
+            flags["calibrated"] = _FLAGS_CACHE[key]
+            return flags
+        flags["calibrated"] = _read_calibrated(meta_path)
+        while len(_FLAGS_CACHE) >= _FLAGS_CACHE_MAX:
+            _FLAGS_CACHE.pop(next(iter(_FLAGS_CACHE)))
+        _FLAGS_CACHE[key] = flags["calibrated"]
+    except (OSError, ValueError, RecursionError):
+        pass
+    return flags
 
 
 @router.get("/schedule/{year}")
 def get_schedule(year: int):
-    """Get the race schedule for a given year, including per-session
-    name + UTC start time. Used by the home page to render event cards
-    + click-to-expand session sub-cards."""
+    """Get schedule."""
     try:
         schedule = get_event_schedule(year)
+        round_keys = resolve_round_keys(year)
         events = []
         for _, event in schedule.iterrows():
             sessions = []
@@ -239,31 +213,28 @@ def get_schedule(year: int):
                     "name": str(name),
                     "date_utc": str(d) if d is not None and not pd.isna(d) else None,
                 })
+            key_info = round_keys.get(event["EventName"])
             events.append({
-                "round": int(event["RoundNumber"]),
+                "round": key_info["round_key"] if key_info else str(event["RoundNumber"]),
+                "cache_key": key_info["cache_key"] if key_info else None,
                 "name": event["EventName"],
                 "country": event["Country"],
                 "location": event["Location"],
                 "date": str(event["EventDate"]),
                 "format": str(event.get("EventFormat", "")),
                 "sessions": sessions,
+                **_track_flags(year, key_info["cache_key"] if key_info else None),
             })
         return {"year": year, "events": events}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-@router.get("/results/{year}/{race}")
-def get_race_results(year: int, race: str | int):
-    """Get race results for a specific race."""
+@router.get("/refresh/{year}")
+def refresh_year(year: int):
+    """Refresh year."""
     try:
-        session = get_session(year, race, "R")
-        results = session.results
-        return {
-            "year": year,
-            "race": race,
-            "results": results[["Position", "DriverNumber", "Abbreviation",
-                               "TeamName", "Status"]].to_dict(orient="records")
-        }
+        _, changed_keys = refresh_store(year)
+        return {"year": year, "success": True, "changed": sorted(changed_keys)}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=502, detail=str(e))

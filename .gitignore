@@ -36,15 +36,25 @@ log/
 *.pid
 *.log
 
+# Manual CLI tool output (card #881 step 2) -- generated, not source
+/output/
+
 # Testing
 .pytest_cache/
+
+# Local-only, references the sim (repos/sim) -- not for the public repo
+docker-compose.test.yml
+docker/README.md
+docker/e2e/
+docker/e2e-fixtures/
 .coverage
 coverage.xml
 htmlcov/
 
 # Claude config kept private in real projects (per template "new project" step 0).
-# CLAUDE.md and .claude/ are tracked in the template so clones inherit them;
-# a real project re-ignores them.
+# Both now live at the container root above the checkouts, not in the repo.
+# CLAUDE.md was tracked until 2026-07-24 and is untracked from here on (card
+# yTM9PMt4); it remains in earlier commits — no history rewrite was done.
 CLAUDE.md
 .claude/
 
@@ -52,3 +62,10 @@ CLAUDE.md
 CODE_REVIEW.md
 DOCO_REVIEW.md
 PERF_BATCH.md
+
+# JS test tooling
+node_modules/
+/js-coverage*/
+
+# Test container output (docker-compose.test.yml legacy services)
+/test-output/

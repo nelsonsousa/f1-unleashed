@@ -1,13 +1,4 @@
-"""
-Clock Processor — track time, session time, clock status.
-
-Subscribes to: ExtrapolatedClock, SessionInfo
-Emits: display:clock
-
-trackTime: UTC adjusted by GMT offset (local track time)
-sessionTime: the Remaining field from ExtrapolatedClock
-clockStatus: "play" when Extrapolating=true, "pause" when false
-"""
+"""Clock processor."""
 
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -17,7 +8,7 @@ from app.processing.processors.base import Processor
 
 
 def _parse_gmt_offset(offset_str: str) -> Optional[timedelta]:
-    """Parse GMT offset like '11:00:00' or '-05:00:00' to timedelta."""
+    """Parse gmt offset."""
     if not offset_str:
         return None
     try:
@@ -32,7 +23,7 @@ def _parse_gmt_offset(offset_str: str) -> Optional[timedelta]:
 
 
 class ClockProcessor(Processor):
-    """Produces track time, session time, and clock status."""
+    """Clock processor."""
 
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)

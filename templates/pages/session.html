@@ -4,7 +4,7 @@
 
 {% block styles %}
 <link rel="stylesheet" href="{{ asset('css/components/tiles/track_map.css') }}">
-<!-- weather_radar.css still loaded — provides #weatherRadarMap + .wind-arrow styles, now overlaid on the track map -->
+
 <link rel="stylesheet" href="{{ asset('css/components/tiles/weather_radar.css') }}">
 <link rel="stylesheet" href="{{ asset('css/components/tiles/race_control.css') }}">
 <link rel="stylesheet" href="{{ asset('css/components/tiles/standings.css') }}">
@@ -14,32 +14,28 @@
 {% endblock %}
 
 {% block content %}
+{% if not session_id %}
+<div class="no-session-message" role="alert">No session specified. Open a session from the home page.</div>
+{% endif %}
 <div class="tile-grid">
-    <!-- Single full-height row split into two columns -->
+    
     <div class="tile-row">
-        <!-- Left column (67% w): standings on top (60% h), telemetry below (40% h) -->
+        
         <div class="tile-column w-67">
-            {% with width='h-60' %}
+            {% with size_class='h-60' %}
                 {% include "components/tiles/standings.html" %}
             {% endwith %}
-            {# Unified telemetry tile across race / quali / practice — race
-               used to ship a canvas-only telemetry_race tile that was
-               empty on replay (consumed raw CarData.z which isn't saved
-               to the DB). The lapTelemetry-driven tile works for race
-               too since the telemetry processor populates the telemetry
-               table for every session type. #}
-            {% with width='h-40' %}
+            
+            {% with size_class='h-40' %}
                 {% include "components/tiles/telemetry.html" %}
             {% endwith %}
         </div>
 
-        <!-- Right column (33% w): track map (60% h, with weather overlaid),
-             race control (40% h, grew into freed weather space). -->
         <div class="tile-column w-33">
-            {% with width='h-60' %}
+            {% with size_class='h-60' %}
                 {% include "components/tiles/track_map.html" %}
             {% endwith %}
-            {% with width='h-40' %}
+            {% with size_class='h-40' %}
                 {% include "components/tiles/race_control.html" %}
             {% endwith %}
         </div>
@@ -48,6 +44,10 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ asset('js/lib/corner_label_layout.js') }}"></script>
+<script src="{{ asset('js/lib/overlay_placement.js') }}"></script>
+<script src="{{ asset('js/lib/rain_droplets.js') }}"></script>
+<script src="{{ asset('js/components/map_status.js') }}"></script>
 <script src="{{ asset('js/components/tiles/track_map.js') }}"></script>
 <script src="{{ asset('js/components/tiles/weather_radar.js') }}"></script>
 <script src="{{ asset('js/components/tiles/race_control.js') }}"></script>

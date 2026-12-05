@@ -1,16 +1,4 @@
-"""
-Live Capture Service.
-
-Manages live SignalR connections to F1's timing service.
-Captures timing data to disk (JSONL) and audio commentary (AAC).
-Does NOT handle streaming to clients — that's SessionEngine's job.
-
-Audio lifecycle: commentary is a standalone broadcast on a fixed rdio HLS URL,
-so it's captured directly — started 10 min before the scheduled start, stopped
-on SessionStatus=Ends (the single terminal event; a max-duration backstop and
-the capture-teardown are last resorts). ffmpeg is only ever restarted if the
-download goes stale; there is no AudioStreams / reconnect-driven (re)start.
-"""
+"""Live capture."""
 
 import asyncio
 import json
@@ -23,41 +11,56 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from app import settings
+from app.log_levels import VERBOSE
 from app.config import CACHE_DIR
-from app.processing.preprocessor import SessionPreProcessor
+from app.processing.file_reader import parse_scheduled_start_utc
+from app.processing.preprocessor import SessionPreProcessor, run_end_of_session_analysis
+from app.services.livetiming_fetcher import LIVE_MARKER_FILENAME
 from app.services.signalr_client import F1SignalRClient
+from app.services import event_key_service
+from app.services.weather_forecast import forecast_capture
+from app.services.weather_radar import radar_capture
+from app.services.audio_pdt_tracker import _pdt_num
+from app.services.audio_gate import AudioGate, END_SILENCE_S
 
 logger = logging.getLogger(__name__)
 
+def _log_task_exception(task: "asyncio.Task") -> None:
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("background task failed", exc_info=exc)
+
+
+def _live_capture_num(key: str, default):
+    val = settings.get(f"liveCapture.{key}", default)
+    try:
+        return type(default)(val) if val is not None else default
+    except (TypeError, ValueError):
+        return default
+
 
 def _norm_session_type(name: str) -> str:
-    """Map an F1 session Name/Type to a settings session-type key (card 27)."""
     n = (name or "").lower()
     if "practice" in n:
         return "practice"
-    if "qualifying" in n or "shootout" in n:   # incl. sprint qualifying
+    if "qualifying" in n or "shootout" in n:
         return "qualifying"
-    return "race"                              # race + sprint
+    return "race"
 
 
 def kill_orphan_ffmpeg(cache_root: Optional[str] = None) -> None:
-    """Kill any leftover ffmpeg processes writing to commentary.aac.
-
-    A previous server crash or hard kill can leave ffmpeg children
-    alive (their parent dies, they get reparented to init/launchd).
-    On the next start they'd race the new server's ffmpeg, both
-    writing to the same `-y` (truncated) file and corrupting the
-    audio. Sweep them up at startup.
-    """
     needle = f"{cache_root or CACHE_DIR}/"
     try:
         out = subprocess.check_output(
             ["pgrep", "-fl", "ffmpeg.*commentary.aac"], text=True
         )
     except subprocess.CalledProcessError:
-        return  # No matches
+        return
     except FileNotFoundError:
         logger.warning("pgrep not available; skipping orphan ffmpeg sweep")
         return
@@ -75,7 +78,7 @@ def kill_orphan_ffmpeg(cache_root: Optional[str] = None) -> None:
             killed += 1
             logger.info(f"Killed orphan ffmpeg pid={pid}")
         except (ValueError, ProcessLookupError, PermissionError) as e:
-            logger.debug(f"Skipping line '{line}': {e}")
+            logger.debug(f"Skipping a pgrep line: {type(e).__name__}")
     if killed:
         logger.info(f"Orphan ffmpeg sweep killed {killed} process(es)")
 
@@ -89,59 +92,135 @@ class CaptureStatus(str, Enum):
 
 
 class LiveCaptureService:
-    """
-    Captures live F1 timing data from SignalR and writes to disk.
+    _SIGNALR_CHECK_S = 15
 
-    The captured JSONL files can then be streamed to clients via SessionEngine.
-    """
-
-    # Stale-audio-download watchdog (card 97): ffmpeg has -reconnect, but a dead
-    # or expired HLS URL can leave it hung with the output file not growing. We
-    # poll commentary.aac's size and restart ffmpeg when it stops growing.
-    _AUDIO_CHECK_S = 10         # poll cadence
-    _AUDIO_STALE_S = 90         # no file growth this long → stalled (was 30s; too strict —
-                                #   HLS lulls / brief network blips tripped false restarts)
-    _AUDIO_WIND_DOWN_S = 600    # don't restart if non-heartbeat data idle this long (session ending)
-    # SignalR data-stall watchdog: the connection can go silently half-open (no
-    # data, not even Heartbeats) with no error. Heartbeats are the liveness signal;
-    # if NONE arrive for _SIGNALR_STALL_S while connected, force a reconnect.
-    _SIGNALR_CHECK_S = 15       # poll cadence
-    _SIGNALR_STALL_S = 60       # no message (incl. Heartbeat) this long → force reconnect
-
-    # Commentary audio is a standalone broadcast on a FIXED HLS URL (verified
-    # constant across every session), so it's captured directly — decoupled from
-    # AudioStreams / SignalR reconnects. Start 10 min before the scheduled start,
-    # STOP on SessionStatus=Ends (the single terminal event), and only ever
-    # restart ffmpeg if the download goes stale.
-    _RDIO_AUDIO_URL = "https://rdio.formula1.com/rdio-prod/livetimingts/hls.m3u8"
-    _AUDIO_MAX_S = 6 * 3600              # hard backstop only if Ends never arrives
+    _AUDIO_MAX_S = 6 * 3600
+    _AUDIO_URL_SCHEMES = ("http", "https")
 
     def __init__(self, cache_dir: Optional[str] = None):
-        # Default to the OS-appropriate cache location (card 25).
+        self.session_info_listeners: list = []
+        self._info_seen = False
         self.cache_dir = Path(cache_dir) if cache_dir else CACHE_DIR
-        # SINGLE-CAPTURE INVARIANT: although captures are keyed by session_id, all the
-        # audio/radio/watchdog state below is single-slot on `self`, so only ONE capture
-        # may run at a time. start_live enforces this (a second concurrent start is
-        # refused). Only ever one live F1 session runs at once, so this is sufficient. (M5)
-        self._captures: dict[str, dict] = {}  # session_id -> capture info
+        self._captures: dict[str, dict] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._audio_process: Optional[subprocess.Popen] = None
-        # Last HLS commentary URL ffmpeg is recording (for the stale-download
-        # restart watchdog). Set in _start_audio, cleared in _stop_audio.
         self._audio_url: Optional[str] = None
-        # Team-radio download (card 8): session's CDN static Path + dedup set +
-        # captures buffered until the static Path is known + in-flight tasks.
+        self._audio_stream_url: Optional[str] = None
+        self._audio_start_pending: Optional[Path] = None
         self._radio_static_path: Optional[str] = None
         self._radio_seen: set[str] = set()
         self._radio_pending: list[dict] = []
         self._radio_tasks: set[asyncio.Task] = set()
-        # Normalised session type (practice/qualifying/race), from SessionInfo —
-        # gates the per-session-type capture toggles (card 27).
+        self._analysis_tasks: set[asyncio.Task] = set()
         self._capture_session_type: Optional[str] = None
-        # PDT side-car: polls the HLS playlist and rewrites
-        # audio_info.json:start_utc with a broadcast-derived anchor.
-        # Started in _start_audio, stopped in _stop_audio.
         self._pdt_tracker = None
+        self._audio_gate: Optional[AudioGate] = None
+        self._sound_heard = False
+        self._audio_done = False
+        self._finalised_seen = False
+        self._ends_seen = False
+        self._archive_complete = False
+        self._active_preprocessor: Optional[SessionPreProcessor] = None
+        self._caught_up_generations: dict[Path, int] = {}
+        self._caught_up_state: dict[Path, bool] = {}
+        self._lingering: dict[Path, dict] = {}
+
+    def _preprocessor_grace_s(self) -> float:
+        return _live_capture_num("preprocessorGraceMinutes", 20.0) * 60
+
+    async def _claim_lingering(self, cache_path: Path):
+        entry = self._lingering.pop(Path(cache_path).resolve(), None)
+        if entry is None:
+            return None
+        entry["timer"].cancel()
+        preprocessor, task = entry["preprocessor"], entry["task"]
+        if preprocessor.failed or task.done():
+            await self._finalise_preprocessor(entry["session_id"], preprocessor, task)
+            return None
+        logger.info(f"DB preprocessor re-attached for {cache_path}")
+        return preprocessor, task
+
+    async def _finalise_preprocessor(self, session_id: str, preprocessor, preprocess_task) -> None:
+        await preprocessor.stop()
+        try:
+            await preprocess_task
+        except Exception:
+            logger.exception(f"DB preprocessor error for capture {session_id}")
+        preprocessor.close()
+        logger.info(f"DB preprocessor finalized for capture {session_id}")
+
+    async def _finalise_lingering(self, entry: dict) -> None:
+        self._lingering.pop(entry["key"], None)
+        if entry["timer"] is not asyncio.current_task():
+            entry["timer"].cancel()
+        await self._finalise_preprocessor(
+            entry["session_id"], entry["preprocessor"], entry["task"])
+        await self._cleanup_session_files(entry["cache_path"], entry["stype"])
+
+    async def _linger_expire(self, entry: dict, grace_s: float) -> None:
+        await asyncio.sleep(grace_s)
+        logger.info(f"DB preprocessor grace expired without re-attach: {entry['cache_path']}")
+        await self._finalise_lingering(entry)
+
+    def _start_linger(self, session_id: str, cache_path: Path, preprocessor, preprocess_task) -> None:
+        entry = {
+            "key": Path(cache_path).resolve(),
+            "session_id": session_id,
+            "cache_path": cache_path,
+            "preprocessor": preprocessor,
+            "task": preprocess_task,
+            "stype": self._capture_session_type,
+        }
+        grace_s = self._preprocessor_grace_s()
+        entry["timer"] = asyncio.create_task(self._linger_expire(entry, grace_s))
+        entry["timer"].add_done_callback(_log_task_exception)
+        self._lingering[entry["key"]] = entry
+        logger.info(
+            f"DB preprocessor lingering for {cache_path} (grace {grace_s:.0f}s)")
+
+    async def _cleanup_session_files(self, cache_path: Path, stype) -> None:
+        if stype and not settings.get(f"keepFiles.{stype}", True):
+            import shutil
+            try:
+                await asyncio.to_thread(shutil.rmtree, cache_path)
+                logger.info(f"keepFiles off — removed session cache {cache_path}")
+            except OSError as e:
+                logger.warning(f"keepFiles cleanup failed: {e}")
+
+    def is_caught_up(self, cache_path: Path) -> bool:
+        return self._caught_up_state.get(Path(cache_path).resolve(), True)
+
+    def _mark_replaying(self, cache_path: Path) -> None:
+        logger.log(VERBOSE, "DB preprocessor replaying the capture backlog: %s", cache_path)
+        self._caught_up_state[Path(cache_path).resolve()] = False
+
+    def caught_up_generation(self, cache_path: Path) -> int:
+        return self._caught_up_generations.get(Path(cache_path).resolve(), 0)
+
+    def _caught_up_callback(self, cache_path: Path):
+        key = Path(cache_path).resolve()
+
+        def _mark() -> None:
+            self._caught_up_state[key] = True
+            self._caught_up_generations[key] = self._caught_up_generations.get(key, 0) + 1
+            logger.info(f"DB preprocessor caught up with the capture backlog: {cache_path}")
+
+        return _mark
+
+    def _set_session_type(self, session_id: str, capture: dict, stream_type: str) -> None:
+        previous = capture.get("session_type")
+        if stream_type != previous:
+            logger.log(VERBOSE, "Capture %s: session type %s -> %s", session_id, previous, stream_type)
+        capture["session_type"] = stream_type
+
+    def _log_capture_summary(self, session_id: str, messages: int, queued: int) -> None:
+        now = time.monotonic()
+        mark = getattr(self, "_summary_mark", None)
+        if mark is None:
+            self._summary_mark = now
+        elif now - mark >= 10.0:
+            logger.debug("Capture %s: %d messages, %d queued", session_id, messages, queued)
+            self._summary_mark = now
 
     def _generate_session_id(self) -> str:
         import uuid
@@ -150,48 +229,23 @@ class LiveCaptureService:
     async def start_live(
         self,
         year: int,
-        meeting_name: str,
+        cache_key: str,
         session_type: str,
-        round_number: int = 0,
-        meeting_key: int = 0,
         session_name: str = "",
-        session_key: int = 0,
-    ) -> str:
-        """
-        Start capturing live timing data from F1 SignalR.
-
-        Data is written to disk in JSONL format. SessionEngine can read
-        this file with tail_follow=True to stream to WebSocket clients.
-
-        Returns:
-            Session ID for tracking the capture.
-        """
-        # Enforce the single-capture invariant (M5): the audio/radio/watchdog state is
-        # single-slot, so a second concurrent capture would clobber the first's audio.
-        # If one is already active, refuse and return the existing session.
+        scheduled_window: Optional[tuple] = None,
+    ) -> tuple[str, bool]:
+        """Start live."""
         for sid, task in self._tasks.items():
             if not task.done():
                 logger.warning(
                     "start_live refused: capture %s is already active; only one live "
                     "capture runs at a time", sid)
-                return sid
+                return sid, False
 
         session_id = self._generate_session_id()
 
-        # Build cache directory path
-        event_num = (
-            str(meeting_key) if meeting_key > 0
-            else (f"{round_number:02d}" if round_number > 0 else "00")
-        )
-        event_name = meeting_name.replace(" ", "_")
-
-        folder_name = (session_name or session_type).replace(" ", "_")
-
-        # Prefix folder with session key for unique identification
-        if session_key:
-            folder_name = f"{session_key}_{folder_name}"
-
-        cache_path = self.cache_dir / str(year) / f"{event_num}_{event_name}" / folder_name
+        cache_path = event_key_service.session_path(
+            self.cache_dir, year, cache_key, session_name or session_type)
         cache_path.mkdir(parents=True, exist_ok=True)
 
         self._captures[session_id] = {
@@ -199,28 +253,24 @@ class LiveCaptureService:
             "cache_path": cache_path,
             "message_count": 0,
             "error": None,
-            "session_type": session_type,   # gates the audio.{type} capture toggle at start
+            "session_type": session_type,
+            "scheduled_window": scheduled_window,
+            "cache_key": cache_key,
         }
 
         self._tasks[session_id] = asyncio.create_task(
             self._capture_loop(session_id, cache_path)
         )
 
-        return session_id
+        forecast_capture.start(cache_path, cache_key)
+
+        return session_id, True
 
     def cache_path_for(self, session_id: str):
-        """The on-disk cache directory for an active capture (or None).
-        Used to co-locate weather-radar tiles in the same session dir."""
         cap = self._captures.get(session_id)
         return cap.get("cache_path") if cap else None
 
     async def _capture_loop(self, session_id: str, cache_path: Path) -> None:
-        """Connect to SignalR and capture messages to disk.
-
-        Alongside capture, a tail-follow SessionPreProcessor builds
-        session.db as data arrives, so the processed DB is ready (and
-        marked complete) the moment the capture ends — no viewer needed.
-        """
         signalr_client = None
         capture = self._captures[session_id]
         preprocessor: Optional[SessionPreProcessor] = None
@@ -229,51 +279,41 @@ class LiveCaptureService:
         try:
             logger.info(f"Starting live capture {session_id} -> {cache_path}")
 
-            # timeout=0 disables the SignalR client's internal idle timeout.
-            # Live sessions can have long quiet periods before cars go on track
-            # (e.g. 30+ minutes between "session live" and first car out).
-            # The live_session_monitor in main.py manages the capture lifecycle
-            # by polling SessionInfo.json for ArchiveStatus changes.
+            is_race = _norm_session_type(capture.get("session_type") or "") == "race"
             signalr_client = F1SignalRClient(
                 cache_path=cache_path,
                 timeout=0,
+                is_race=is_race,
+                scheduled_window=capture.get("scheduled_window"),
             )
 
             loop = asyncio.get_event_loop()
             message_queue = signalr_client.start(loop)
+            self._signalr_client = signalr_client
 
             capture["status"] = CaptureStatus.CAPTURING
             logger.info(f"Live capture started: {session_id}")
 
-            # Audio-stop watchdog: end ffmpeg when the session is
-            # actually over, not when SignalR finally goes idle hours
-            # later. Triggers (any of):
-            #   1. audio file silent for the trailing 60 s,
-            #   2. _SessionEnd message arrived in jsonl,
-            #   3. fallback: 30 min since last non-heartbeat message.
             self._last_non_heartbeat_ts = time.monotonic()
-            self._finalised_seen = False       # no-restart guard (Finalised → Ends window)
-            self._ends_seen = False            # SessionStatus=Ends → stop audio (once)
+            self._finalised_seen = False
+            self._sound_heard = False
+            self._audio_done = False
+            self._ends_seen = False
+            self._archive_complete = False
+            self._info_seen = False
             self._radio_static_path = None
             self._radio_seen = set()
             self._radio_pending = []
-            # Audio is a standalone broadcast on a fixed URL. SignalR connects
-            # ~40 min before a race but commentary only starts ~5-6 min before the
-            # scheduled time, so we DON'T start ffmpeg now — it's scheduled for
-            # (scheduled session start − 10 min) once SessionInfo gives the time,
-            # skipping 30+ min of pre-session silence on disk.
             self._capture_session_type = _norm_session_type(capture.get("session_type") or "")
             self._audio_scheduled = False
-            self._audio_start_task = None
+            self._audio_stream_url = None
+            self._audio_start_pending = None
             audio_watchdog = asyncio.create_task(
                 self._audio_session_end_watchdog(cache_path)
             )
-            # Restart ffmpeg if the commentary download stalls mid-session (card 97).
             audio_stale_watchdog = asyncio.create_task(
                 self._audio_stale_watchdog(cache_path)
             )
-            # Force a SignalR reconnect if the data feed goes silently dead
-            # (connected but no messages/Heartbeats) — it won't self-recover.
             signalr_stall_watchdog = asyncio.create_task(
                 self._signalr_stall_watchdog(signalr_client)
             )
@@ -282,14 +322,14 @@ class LiveCaptureService:
                 try:
                     message = await asyncio.wait_for(message_queue.get(), timeout=30.0)
 
+                    if logger.isEnabledFor(logging.DEBUG):
+                        self._log_capture_summary(session_id, signalr_client.message_count, message_queue.qsize())
+
                     if message.get("type") == "status":
                         status = message.get("status")
                         if status == "reconnecting":
-                            # Transient drop — the client is reconnecting and
-                            # will keep appending to live.jsonl. Do NOT end.
                             logger.warning("SignalR reconnecting…")
                         elif status == "disconnected":
-                            # Terminal — the client has stopped for good.
                             logger.info("SignalR disconnected (terminal)")
                             break
                     elif message.get("type") == "error":
@@ -298,55 +338,93 @@ class LiveCaptureService:
                         capture["message_count"] = signalr_client.message_count
 
                         topic = message.get("topic")
-                        # Track non-heartbeat activity for the 30-min fallback.
                         if topic and topic != "Heartbeat":
                             self._last_non_heartbeat_ts = time.monotonic()
-                        # Finalised → no-restart guard only: we keep recording
-                        # through the wind-down (podium/interviews) but must not
-                        # let the stale-watchdog restart ffmpeg. Audio stops on
-                        # SessionStatus=Ends below, not on a timer.
+                        if topic == "ArchiveStatus" and isinstance(message.get("data"), dict):
+                            archive = message["data"].get("Status")
+                            marker = cache_path / LIVE_MARKER_FILENAME
+                            if archive == "Generating":
+                                if not marker.exists():
+                                    marker.touch()
+                                    logger.info(f"ArchiveStatus Generating - recording, created {marker}")
+                                radar_capture.start(cache_path, capture.get("cache_key") or "")
+                            elif archive == "Complete":
+                                logger.info("ArchiveStatus Complete - session finished, stopping the capture")
+                                marker.unlink(missing_ok=True)
+                                self._archive_complete = True
+                                break
                         if (not self._finalised_seen and topic == "SessionStatus"
                                 and isinstance(message.get("data"), dict)
                                 and message["data"].get("Status") == "Finalised"):
                             self._finalised_seen = True
                             logger.info(
-                                "SessionStatus=Finalised — audio will stop on SessionStatus=Ends")
-                        # Ends → the single terminal event (fires once, after the
-                        # last part; unlike Finished, which repeats per quali
-                        # part). Stop audio now. Guarded + idempotent so a
-                        # reconnect snapshot re-sending Ends doesn't re-trigger.
+                                "SessionStatus=Finalised: audio will stop after one minute of silence")
                         if (not self._ends_seen and topic == "SessionStatus"
                                 and isinstance(message.get("data"), dict)
                                 and message["data"].get("Status") == "Ends"):
                             self._ends_seen = True
-                            logger.info("SessionStatus=Ends — stopping audio capture")
-                            await asyncio.to_thread(self._stop_audio, cache_path)
+                            logger.info("SessionStatus=Ends: kicking off end-of-session analysis")
+                            _atask = asyncio.create_task(run_end_of_session_analysis(cache_path))
+                            self._analysis_tasks.add(_atask)
+                            _atask.add_done_callback(self._analysis_tasks.discard)
+                            _atask.add_done_callback(_log_task_exception)
 
-                        # Start the DB preprocessor once live.jsonl exists
-                        # (the SignalR client writes it on first data).
-                        if preprocessor is None and (cache_path / "live.jsonl").exists():
-                            preprocessor = SessionPreProcessor(cache_path, "")
-                            preprocess_task = asyncio.create_task(
-                                preprocessor.run(tail_follow=True)
-                            )
-                            logger.info(f"DB preprocessor started for capture {session_id}")
+                        if preprocessor is None and topic == "SessionInfo" \
+                                and (cache_path / "live.jsonl").exists():
+                            claimed = await self._claim_lingering(cache_path)
+                            if claimed is not None:
+                                preprocessor, preprocess_task = claimed
+                                self._active_preprocessor = preprocessor
+                            else:
+                                scheduled_start_utc = parse_scheduled_start_utc(
+                                    message.get("data") if isinstance(message.get("data"), dict) else {})
+                                preprocessor = SessionPreProcessor(
+                                    cache_path, "", scheduled_start_utc=scheduled_start_utc)
+                                self._active_preprocessor = preprocessor
+                                self._mark_replaying(cache_path)
+                                preprocess_task = asyncio.create_task(
+                                    preprocessor.run(
+                                        tail_follow=True,
+                                        on_caught_up=self._caught_up_callback(cache_path))
+                                )
+                                logger.info(
+                                    f"DB preprocessor started for capture {session_id} "
+                                    f"(scheduled_start_utc={scheduled_start_utc})")
 
-                        # Audio no longer depends on AudioStreams — it's captured
-                        # directly from the fixed rdio URL, started with the capture.
-                        # Team radio (card 8): static Path → download new clips.
+                        if topic == "SessionInfo" and isinstance(message.get("data"), dict):
+                            stream_type = message["data"].get("Type")
+                            if stream_type:
+                                self._set_session_type(session_id, capture, stream_type)
+                                self._capture_session_type = _norm_session_type(stream_type)
+                            stream_name = message["data"].get("Name")
+                            if stream_name and event_key_service.sanitize_session_name(stream_name) != cache_path.name:
+                                logger.warning(
+                                    f"Stream session name {stream_name!r} differs from capture folder {cache_path.name!r}")
+
+                        if topic == "SessionInfo" and isinstance(message.get("data"), dict):
+                            first_info = not self._info_seen
+                            self._info_seen = True
+                            for listener in list(self.session_info_listeners):
+                                try:
+                                    await listener(message["data"], first_info)
+                                except Exception as e:
+                                    logger.error(f"SessionInfo listener failed: {e}")
+
                         if topic == "SessionInfo":
                             self._capture_radio_static_path(message.get("data"), cache_path)
                             self._schedule_audio_start(message.get("data"), cache_path)
+                        elif topic == "AudioStreams":
+                            self._handle_audio_streams(message.get("data"))
                         elif topic == "TeamRadio":
                             self._handle_team_radio(message.get("data"), cache_path)
 
                 except asyncio.TimeoutError:
-                    # Only end if the capture thread has truly died — a brief
-                    # is_connected==False happens during a reconnect and must
-                    # NOT end the capture (the client owns reconnection).
                     if not signalr_client.is_alive:
                         logger.warning("SignalR capture thread ended")
                         break
+
+            while self.audio_holding():
+                await asyncio.sleep(1)
 
             capture["status"] = CaptureStatus.COMPLETED
             logger.info(
@@ -364,13 +442,7 @@ class LiveCaptureService:
             capture["error"] = str(e)
 
         finally:
-            # Cancel the audio watchdog before we hard-stop audio in the
-            # finally block so it doesn't race the cleanup.
-            try:
-                if self._audio_start_task:
-                    self._audio_start_task.cancel()
-            except (NameError, AttributeError):
-                pass
+            self._stop_weather_captures(cache_path)
             try:
                 audio_watchdog.cancel()
             except NameError:
@@ -383,47 +455,40 @@ class LiveCaptureService:
                 signalr_stall_watchdog.cancel()
             except NameError:
                 pass
-            # Offloaded: _stop_audio joins the PdtTracker + SIGINT/SIGKILL-waits
-            # ffmpeg (up to ~13s), and signalr stop joins its thread (5s) — neither
-            # must block the event loop (B03 Pxc8JFHM / Recsiykv).
             await asyncio.to_thread(self._stop_audio, cache_path)
-            # Audio is anchored solely by PdtTracker (byte-0 PROGRAM-DATE-TIME);
-            # no end-of-capture re-anchor.
             if signalr_client:
                 await asyncio.to_thread(signalr_client.stop)
+            if getattr(self, "_signalr_client", None) is signalr_client:
+                self._signalr_client = None
 
-            # Finalize the DB build. SignalR is stopped first (above), so
-            # all data is on disk; a graceful stop lets the preprocessor
-            # drain the last lines and mark session.db complete.
+            if preprocessor is None and (cache_path / "live.jsonl").exists():
+                claimed = await self._claim_lingering(cache_path)
+                if claimed is not None:
+                    preprocessor, preprocess_task = claimed
+                else:
+                    logger.warning(
+                        f"DB preprocessor never started for capture {session_id} "
+                        f"(no SessionInfo seen) — building without a scheduled-start gate")
+                    preprocessor = SessionPreProcessor(cache_path, "")
+                    self._mark_replaying(cache_path)
+                    preprocess_task = asyncio.create_task(preprocessor.run(
+                        tail_follow=True, on_caught_up=self._caught_up_callback(cache_path)))
+
+            lingering = False
             if preprocessor is not None:
-                await preprocessor.stop()
-                if preprocess_task is not None:
-                    try:
-                        await preprocess_task
-                    except Exception:
-                        logger.exception(
-                            f"DB preprocessor error for capture {session_id}"
-                        )
-                preprocessor.close()
-                logger.info(f"DB preprocessor finalized for capture {session_id}")
+                if self._ends_seen or self._archive_complete:
+                    await self._finalise_preprocessor(session_id, preprocessor, preprocess_task)
+                else:
+                    self._start_linger(session_id, cache_path, preprocessor, preprocess_task)
+                    lingering = True
 
-            # Per-session-type "keep downloaded files" toggle (card 27): when off,
-            # drop the session cache (live.jsonl, audio, radio) now the build is
-            # finalised — the user watched live and wants no stored replay.
-            stype = self._capture_session_type
-            if stype and not settings.get(f"keepFiles.{stype}", True):
-                import shutil
-                try:
-                    # rmtree of a multi-GB session dir must not block the loop (B03).
-                    await asyncio.to_thread(shutil.rmtree, cache_path)
-                    logger.info(f"keepFiles off — removed session cache {cache_path}")
-                except OSError as e:
-                    logger.warning(f"keepFiles cleanup failed: {e}")
+            if self._active_preprocessor is preprocessor:
+                self._active_preprocessor = None
 
-    # ── Team radio (card 8) ──
+            if not lingering:
+                await self._cleanup_session_files(cache_path, self._capture_session_type)
+
     def _capture_radio_static_path(self, data, cache_path: Path) -> None:
-        """Record the session's CDN static Path + normalised type from SessionInfo,
-        then flush any TeamRadio captures that arrived before the Path was known."""
         if not isinstance(data, dict):
             return
         if self._capture_session_type is None and (data.get("Type") or data.get("Name")):
@@ -437,9 +502,6 @@ class LiveCaptureService:
             self._spawn_radio_download(cache_path, pending)
 
     def _handle_team_radio(self, data, cache_path: Path) -> None:
-        """Download newly-listed team-radio clips. Buffers until the static Path
-        (from SessionInfo) is known if TeamRadio arrives first."""
-        # Per-session-type team-radio toggle (card 27).
         stype = self._capture_session_type
         if stype and not settings.get(f"teamRadio.{stype}", True):
             return
@@ -461,46 +523,54 @@ class LiveCaptureService:
             team_radio.download_captures(cache_path, self._radio_static_path, captures))
         self._radio_tasks.add(task)
         task.add_done_callback(self._radio_tasks.discard)
+        task.add_done_callback(_log_task_exception)
+
+    def is_signalr_connected(self) -> bool:
+        client = getattr(self, "_signalr_client", None)
+        return bool(client is not None and client.is_connected and client.session_live)
+
+    def signalr_state(self) -> dict:
+        client = getattr(self, "_signalr_client", None)
+        connected = bool(client is not None and client.is_connected)
+        return {"connected": connected, "session_live": bool(connected and client.session_live)}
+
+    def get_session_type(self, session_id: str):
+        capture = self._captures.get(session_id)
+        return capture.get("session_type") if capture else None
+
+    def session_ended(self) -> bool:
+        return self._ends_seen
+
+    def archive_complete(self) -> bool:
+        return self._archive_complete
+
+    def audio_holding(self) -> bool:
+        process, gate = self._audio_process, self._audio_gate
+        return bool(self._finalised_seen and gate is not None and not gate.ended
+                    and process is not None and process.poll() is None)
+
+    def _current_stream_lag_s(self) -> float:
+        """Current stream lag s."""
+        preprocessor = self._active_preprocessor
+        return preprocessor.stream_lag_s if preprocessor is not None else 0.0
 
     def _start_audio(self, url: str, cache_path: Path, stream_utc: str = None) -> None:
-        """Start ffmpeg recording of HLS commentary stream.
-
-        Computes the true audio start time by reading the HLS playlist's
-        PROGRAM-DATE-TIME tag. The tag is a running counter since the stream
-        was created; subtracting it from wall clock gives when the stream began.
-        The first segment in the playlist (which ffmpeg will record from) maps
-        to: now - program_date_time_seconds.
-
-        Called once at capture start, and again ONLY by the stale-download
-        watchdog if ffmpeg stops producing. On a restart we MUST NOT let ffmpeg
-        open the output with O_TRUNC (the `-y` implies it when the file exists),
-        which would wipe the audio captured so far. Instead, rotate the existing
-        recording into `commentary.NNN.aac` and start a fresh ffmpeg writing into
-        `commentary.aac`; the audio endpoint concatenates the segments at serve
-        time. On the initial start there's no existing file, so no rotation.
-        """
-        # Once the session is Finalised we never restart — the recording runs
-        # until the end-watchdog stops it 10 min later. A stale-watchdog restart
-        # landing here post-Finalised would just record wind-down junk.
-        if self._finalised_seen:
-            logger.info("Session Finalised — not (re)starting audio capture")
+        if self._finalised_seen or self._ends_seen or self._audio_done:
+            logger.info("Session Finalised/Ends: not (re)starting audio capture")
             return
         self._stop_audio(cache_path)
 
         output_path = cache_path / "commentary.aac"
-        now = datetime.now(timezone.utc).replace(tzinfo=None)
-
-        # Rotate existing audio (from a prior ffmpeg run in this session)
-        # so we don't truncate it when ffmpeg opens its output for write.
         self._rotate_audio_segment(cache_path)
 
-        # Audio is always captured LIVE — mark start_utc at the moment
-        # ffmpeg begins recording (wall-clock now). The user adjusts the
-        # offset manually via the audio-controls input box; we no longer
-        # try to be clever with HLS PROGRAM-DATE-TIME or signature
-        # detection (both have edge cases that caused worse drift than
-        # just trusting the live-write timestamp).
-        start_utc = now.replace(microsecond=0).isoformat() + "Z"
+        def write_info(buffered_s: float) -> None:
+            start = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=buffered_s)
+            with open(cache_path / "audio_info.json", "w", encoding="utf-8") as f:
+                json.dump({
+                    "url": url,
+                    "start_utc": start.replace(microsecond=0).isoformat() + "Z",
+                    "file": "commentary.aac",
+                }, f, indent=2)
 
         audio_log = None
         try:
@@ -508,53 +578,33 @@ class LiveCaptureService:
             self._audio_process = subprocess.Popen(
                 [
                     "ffmpeg", "-nostdin", "-hide_banner",
-                    # verbose so ffmpeg logs `Opening '…segment_N.aac' for reading`
-                    # — the PdtTracker reads the FIRST such line to learn the exact
-                    # byte-0 segment, then matches it to that segment's PDT in the
-                    # playlist (race-free anchoring, card zpn5J5U4).
                     "-loglevel", "verbose",
                     "-reconnect", "1",
                     "-reconnect_streamed", "1",
                     "-reconnect_delay_max", "30",
-                    # 3 segments behind the edge (ffmpeg default, explicit) for a
-                    # smooth start; correctness no longer depends on this value.
-                    "-live_start_index", "-3",
+                    "-live_start_index", str(-_pdt_num("liveStartIndex", 3)),
                     "-i", url,
                     "-c", "copy",
-                    # Flush the AAC output per packet so the on-disk file grows at
-                    # the ~1.8s segment cadence, not in ~32s buffer-flush bursts —
-                    # smoother live disk edge / less audio lag. (Card 9P9T3tdj)
                     "-flush_packets", "1",
-                    # No -y: ffmpeg would otherwise truncate. We've already
-                    # ensured `output_path` doesn't exist via _rotate_audio_segment.
-                    str(output_path),
+                    "-f", "adts",
+                    "-metadata", f"comment={output_path}",
+                    "pipe:1",
                 ],
-                stdout=subprocess.DEVNULL,
-                # Per-run ffmpeg log (fresh each run); PdtTracker tails it for the
-                # first opened segment. Child keeps its own dup of the fd.
+                stdout=subprocess.PIPE,
                 stderr=audio_log,
             )
-            self._audio_url = url   # for the stale-download restart watchdog
-            logger.info(f"Started audio recording: {url} -> {output_path}")
+            self._audio_url = url
+            logger.info(f"Listening to audio: {url} -> {output_path}")
 
-            # audio_info.json holds the metadata for the *current* (latest)
-            # commentary.aac segment. Per-segment metadata is written
-            # alongside in _rotate_audio_segment so the endpoint can
-            # reconstruct timestamps for older segments too.
-            info_file = cache_path / "audio_info.json"
-            with open(info_file, "w", encoding="utf-8") as f:
-                json.dump({
-                    "url": url,
-                    "start_utc": start_utc,
-                    "file": "commentary.aac",
-                }, f, indent=2)
+            gate = AudioGate(output_path, finalised_fn=lambda: self._finalised_seen,
+                             on_onset=write_info, heard_before=self._sound_heard)
+            gate.start(self._audio_process.stdout)
+            self._audio_gate = gate
 
-            # PDT side-car: continuously re-anchors start_utc to the
-            # actual broadcast UTC derived from the HLS playlist's
-            # PROGRAM-DATE-TIME tag. Replaces the manual sync workflow.
             try:
                 from app.services.audio_pdt_tracker import PdtTracker
-                self._pdt_tracker = PdtTracker(url, cache_path)
+                self._pdt_tracker = PdtTracker(
+                    url, cache_path, stream_lag_fn=self._current_stream_lag_s, gate=gate)
                 self._pdt_tracker.start()
             except Exception as e:
                 logger.warning(f"PdtTracker did not start: {e}")
@@ -567,23 +617,14 @@ class LiveCaptureService:
             logger.error(f"Failed to start audio recording: {e}")
             self._audio_process = None
         finally:
-            # The child dup'd its own fd during Popen; close the parent's copy so it
-            # doesn't leak per (re)start (the stale-download watchdog restarts this). (M6)
             if audio_log is not None:
                 audio_log.close()
 
     @staticmethod
     def _rotate_audio_segment(cache_path: Path) -> None:
-        """Rename existing commentary.aac → commentary.NNN.aac (next free).
-
-        Also rotates audio_info.json → audio_info.NNN.json so each segment
-        keeps its own start_utc. Called before starting a fresh ffmpeg so
-        the new run doesn't truncate the prior segment.
-        """
         current = cache_path / "commentary.aac"
         if not current.exists() or current.stat().st_size == 0:
             return
-        # Find next free segment index (3 digits, zero-padded)
         idx = 1
         while True:
             candidate = cache_path / f"commentary.{idx:03d}.aac"
@@ -596,15 +637,12 @@ class LiveCaptureService:
         except Exception as e:
             logger.error(f"Failed to rotate audio segment: {e}")
             return
-        # Move the matching audio_info.json so per-segment start times
-        # survive across rotations.
         info = cache_path / "audio_info.json"
         if info.exists():
             try:
                 info.rename(cache_path / f"audio_info.{idx:03d}.json")
             except Exception as e:
                 logger.warning(f"Failed to rotate audio_info: {e}")
-        # Keep each file's PDT audit map alongside it (audit only).
         ledger = cache_path / "pdt_ledger.json"
         if ledger.exists():
             try:
@@ -614,75 +652,88 @@ class LiveCaptureService:
 
     @staticmethod
     def _scheduled_start_utc(session_info: dict):
-        """Naive-UTC scheduled session start from SessionInfo StartDate (local) +
-        GmtOffset (e.g. StartDate=2026-07-04T16:00:00, GmtOffset=01:00:00 → 15:00
-        UTC). None if the fields are missing/unparseable."""
-        sd = session_info.get("StartDate")
-        off = session_info.get("GmtOffset")
-        if not sd or not off:
+        return parse_scheduled_start_utc(session_info)
+
+    @classmethod
+    def _audio_url_from_streams(cls, data) -> Optional[str]:
+        streams = data.get("Streams") if isinstance(data, dict) else None
+        if not isinstance(streams, list):
             return None
+        usable = [s for s in streams
+                  if isinstance(s, dict) and isinstance(s.get("Uri"), str) and s["Uri"].strip()]
+        if not usable:
+            return None
+        chosen = next((s for s in usable if s.get("Language") == "en"), usable[0])
+        uri = chosen["Uri"].strip()
         try:
-            start_local = datetime.fromisoformat(sd).replace(tzinfo=None)
-            off = off.strip()
-            sign = -1 if off.startswith("-") else 1
-            h, m, s = (off.lstrip("+-").split(":") + ["0", "0", "0"])[:3]
-            offset = sign * timedelta(hours=int(h), minutes=int(m), seconds=int(float(s)))
-            return start_local - offset
-        except (ValueError, TypeError):
+            parts = urlsplit(uri)
+            host = parts.hostname
+        except ValueError:
+            parts, host = None, None
+        if parts is None or parts.scheme.lower() not in cls._AUDIO_URL_SCHEMES or not host:
+            scheme = parts.scheme[:16] if parts is not None else ""
+            logger.warning(
+                f"AudioStreams Uri rejected: only http and https with a host are accepted "
+                f"(scheme={scheme!r})")
             return None
+        return uri
+
+    def _handle_audio_streams(self, data) -> None:
+        url = self._audio_url_from_streams(data)
+        if url is None:
+            return
+        self._audio_stream_url = url
+        parts = urlsplit(url)
+        logger.info(f"AudioStreams audio URL learned: {parts.scheme}://{parts.hostname}{parts.path}")
+        pending = self._audio_start_pending
+        if pending is not None:
+            self._audio_start_pending = None
+            self._start_audio(url, pending)
+
+    def _start_audio_when_url_known(self, cache_path: Path) -> None:
+        url = self._audio_stream_url
+        if url is None:
+            self._audio_start_pending = cache_path
+            logger.warning(
+                "Audio start due but no AudioStreams URL received yet: "
+                "audio will start when the feed delivers one")
+            return
+        self._audio_start_pending = None
+        self._start_audio(url, cache_path)
 
     def _schedule_audio_start(self, data, cache_path: Path) -> None:
-        """Schedule the audio ffmpeg to start at (scheduled session start − 10 min),
-        from SessionInfo. SignalR connects ~40 min before a race but commentary
-        only starts ~5-6 min before the scheduled time, so this skips 30+ min of
-        pre-session silence. Idempotent — only the first usable SessionInfo acts."""
         if self._audio_scheduled or not isinstance(data, dict):
             return
+        self._audio_scheduled = True
         stype = self._capture_session_type
         if stype and not settings.get(f"audio.{stype}", True):
-            self._audio_scheduled = True
             logger.info(f"Audio capture disabled for {stype} (settings)")
             return
-        start_utc = self._scheduled_start_utc(data)
-        self._audio_scheduled = True
-        if start_utc is None:
-            logger.info("No SessionInfo StartDate/GmtOffset — starting audio now")
-            self._start_audio(self._RDIO_AUDIO_URL, cache_path)
-            return
-        lead_at = start_utc - timedelta(minutes=10)
-        delay = (lead_at - datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds()
-        if delay <= 0:
-            logger.info(f"Audio start {lead_at.isoformat()}Z already passed — starting now")
-            self._start_audio(self._RDIO_AUDIO_URL, cache_path)
-            return
-        logger.info(f"Scheduling audio start for {lead_at.isoformat()}Z "
-                    f"(session {start_utc.isoformat()}Z − 10 min, in {delay / 60:.1f} min)")
-        self._audio_start_task = asyncio.create_task(
-            self._delayed_audio_start(delay, cache_path))
-
-    async def _delayed_audio_start(self, delay: float, cache_path: Path) -> None:
-        try:
-            await asyncio.sleep(delay)
-        except asyncio.CancelledError:
-            return
-        if not self._finalised_seen:
-            self._start_audio(self._RDIO_AUDIO_URL, cache_path)
+        self._start_audio_when_url_known(cache_path)
 
     async def _audio_session_end_watchdog(self, cache_path: Path) -> None:
-        """Hard max-duration backstop ONLY. Audio normally stops on
-        SessionStatus=Ends (see the capture loop). This is the last resort for a
-        pathological case: Ends never arrives (feed died) yet the capture is
-        still up. Normally the SignalR-stall watchdog / live monitor tears the
-        capture down first (→ the loop's finally stops audio)."""
+        """Audio session end watchdog."""
         start = time.monotonic()
+        audio_seen = False
         while True:
             try:
-                await asyncio.sleep(self._AUDIO_CHECK_S)
+                await asyncio.sleep(_live_capture_num("audioWatchdog.checkIntervalSeconds", 10))
             except asyncio.CancelledError:
                 return
 
-            if not self._audio_process or self._audio_process.poll() is not None:
-                return  # Audio already stopped — nothing left to do.
+            running = self._audio_process is not None and self._audio_process.poll() is None
+            gate = self._audio_gate
+            if gate is not None and (gate.ended or (
+                    running and self._finalised_seen and gate.idle_s() >= END_SILENCE_S)):
+                gate.ended = True
+                await asyncio.to_thread(self._stop_audio, cache_path)
+                return
+            if running:
+                audio_seen = True
+            elif audio_seen and gate is None:
+                return
+            else:
+                continue
 
             if time.monotonic() - start >= self._AUDIO_MAX_S:
                 logger.info(
@@ -692,44 +743,36 @@ class LiveCaptureService:
                 return
 
     async def _audio_stale_watchdog(self, cache_path: Path) -> None:
-        """Restart ffmpeg when the commentary DOWNLOAD stalls (card 97).
-
-        ffmpeg's own -reconnect handles transient segment-fetch drops, but a dead
-        or expired HLS URL can leave it hung with commentary.aac not growing (no
-        process exit). We poll the file size; if it stops growing for
-        _AUDIO_STALE_S while the session is still live, re-run ffmpeg on the same
-        URL (which re-resolves the playlist to the current live edge). This is
-        distinct from the end-watchdog, which stops audio on *silence* at session
-        end (the file still GROWS during silence — ffmpeg writes silent frames)."""
         output = cache_path / "commentary.aac"
-        # Startup grace so ffmpeg has a chance to produce its first segment.
         try:
-            await asyncio.sleep(self._AUDIO_STALE_S)
+            await asyncio.sleep(_live_capture_num("audioWatchdog.staleSeconds", 90))
         except asyncio.CancelledError:
             return
         last_size, last_grow = -1, time.monotonic()
         while True:
             try:
-                await asyncio.sleep(self._AUDIO_CHECK_S)
+                await asyncio.sleep(_live_capture_num("audioWatchdog.checkIntervalSeconds", 10))
             except asyncio.CancelledError:
                 return
-            # Audio intentionally stopped (end-watchdog / shutdown) → reset, idle.
             if not self._audio_url or not self._audio_process:
                 last_size, last_grow = -1, time.monotonic()
                 continue
+            gate = self._audio_gate
             try:
-                size = output.stat().st_size if output.exists() else 0
+                if gate is not None:
+                    size = gate.bytes_received
+                else:
+                    size = output.stat().st_size if output.exists() else 0
             except OSError:
                 size = 0
             now = time.monotonic()
             if size > last_size:
                 last_size, last_grow = size, now
                 continue
-            if (now - last_grow) < self._AUDIO_STALE_S:
+            if (now - last_grow) < _live_capture_num("audioWatchdog.staleSeconds", 90):
                 continue
-            # Not growing. Don't restart if the whole session is winding down
-            # (non-heartbeat data long idle) — the end-watchdog will close it.
-            if (now - getattr(self, "_last_non_heartbeat_ts", now)) > self._AUDIO_WIND_DOWN_S:
+            if (now - getattr(self, "_last_non_heartbeat_ts", now)) > _live_capture_num(
+                    "audioWatchdog.windDownSeconds", 600):
                 continue
             url = self._audio_url
             logger.warning(
@@ -742,19 +785,8 @@ class LiveCaptureService:
             last_size, last_grow = -1, time.monotonic()
 
     async def _signalr_stall_watchdog(self, signalr_client) -> None:
-        """Force a reconnect when the SignalR data feed goes silently dead.
-
-        The connection can stay 'connected' yet deliver nothing — no timing data
-        AND no Heartbeats — with no error or close (a half-open socket). With the
-        client's idle timeout disabled (timeout=0), nothing detects this, so the
-        capture freezes indefinitely. Heartbeats are server-pushed regardless of
-        on-track activity, so a long message-age means a DEAD connection, not a
-        quiet session. We act only while CONNECTED; mid-reconnect we let the
-        client's own backoff loop work. force_reconnect() drops the socket so the
-        reconnect loop re-negotiates + re-subscribes — it never ends a live
-        session (per the retry-with-backoff policy)."""
         try:
-            await asyncio.sleep(self._SIGNALR_STALL_S)   # startup grace (connect + subscribe)
+            await asyncio.sleep(_live_capture_num("signalrWatchdog.stallSeconds", 60))
         except asyncio.CancelledError:
             return
         while True:
@@ -763,11 +795,11 @@ class LiveCaptureService:
             except asyncio.CancelledError:
                 return
             if signalr_client is None or not signalr_client.is_alive:
-                continue                       # thread ended → the capture loop owns it
+                continue
             if not signalr_client.is_connected:
-                continue                       # already reconnecting → let backoff work
+                continue
             age = signalr_client.last_message_age
-            if age > self._SIGNALR_STALL_S:
+            if age > _live_capture_num("signalrWatchdog.stallSeconds", 60):
                 logger.warning(
                     f"SignalR data stalled ({age:.0f}s, no messages/Heartbeats) "
                     f"— forcing reconnect")
@@ -775,12 +807,6 @@ class LiveCaptureService:
 
     @staticmethod
     def _prune_empty_segment(cache_path: Path) -> None:
-        """Delete a 0-byte trailing commentary.aac (and its sidecars) left when
-        an ffmpeg restart rotated the real capture to commentary.NNN.aac but the
-        fresh run captured nothing (e.g. the session ended before it produced a
-        frame). Without this, audio_info.json points at an empty file and the
-        replay's byte-0 anchor / segment map carry a dead 0-length segment. Any
-        rotated commentary.NNN.aac remain the real (last) segment."""
         current = cache_path / "commentary.aac"
         try:
             if not current.exists() or current.stat().st_size > 0:
@@ -797,14 +823,31 @@ class LiveCaptureService:
         logger.info(f"Pruned empty audio segment (0-byte commentary.aac) in {cache_path.name}")
 
     def _stop_audio(self, cache_path: Path) -> None:
-        """Stop ffmpeg and log file size.
+        self._audio_url = None
+        process, self._audio_process = self._audio_process, None
 
-        SIGINT first (lets ffmpeg flush its current segment cleanly), then
-        SIGKILL after 5 s if it's still alive, with a final 5 s wait so
-        we don't leave a zombie if SIGKILL is also somehow pending.
-        """
-        # Stop the PDT side-car first so it doesn't keep ffprobing the
-        # file while ffmpeg is in the middle of flushing.
+        if process is not None and process.poll() is None:
+            try:
+                process.send_signal(signal.SIGINT)
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                logger.warning("ffmpeg did not exit on SIGINT, sending SIGKILL")
+                try:
+                    process.kill()
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    logger.error("ffmpeg did not die on SIGKILL — leaking process")
+                except Exception as e:
+                    logger.warning(f"Error force-killing ffmpeg: {e}")
+            except Exception as e:
+                logger.warning(f"Error stopping audio recording: {e}")
+
+        gate, self._audio_gate = self._audio_gate, None
+        if gate is not None:
+            gate.join()
+            if gate.onset_s is not None:
+                self._sound_heard = True
+
         if self._pdt_tracker is not None:
             try:
                 self._pdt_tracker.stop()
@@ -813,28 +856,12 @@ class LiveCaptureService:
                 logger.warning(f"PdtTracker stop failed: {e}")
             self._pdt_tracker = None
 
-        self._audio_url = None   # intentional stop → stale watchdog must not restart
+        if gate is not None and gate.ended:
+            self._audio_done = True
+            self._mark_audio_end(cache_path, gate.end_s)
 
-        if not self._audio_process:
+        if process is None:
             return
-
-        if self._audio_process.poll() is None:
-            try:
-                self._audio_process.send_signal(signal.SIGINT)
-                self._audio_process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                logger.warning("ffmpeg did not exit on SIGINT, sending SIGKILL")
-                try:
-                    self._audio_process.kill()
-                    self._audio_process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    logger.error("ffmpeg did not die on SIGKILL — leaking process")
-                except Exception as e:
-                    logger.warning(f"Error force-killing ffmpeg: {e}")
-            except Exception as e:
-                logger.warning(f"Error stopping audio recording: {e}")
-
-        self._audio_process = None
 
         audio_file = cache_path / "commentary.aac"
         if audio_file.exists():
@@ -843,8 +870,22 @@ class LiveCaptureService:
 
         self._prune_empty_segment(cache_path)
 
+    @staticmethod
+    def _mark_audio_end(cache_path: Path, end_s: float) -> None:
+        info_file = cache_path / "audio_info.json"
+        try:
+            info = json.loads(info_file.read_text())
+            start = datetime.fromisoformat(info["start_utc"].replace("Z", "+00:00"))
+            end = (start + timedelta(seconds=end_s)).replace(tzinfo=None)
+            info["end_utc"] = end.isoformat(timespec="milliseconds") + "Z"
+            info["ended"] = True
+            info_file.write_text(json.dumps(info, indent=2))
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            logger.warning(f"Failed to mark the end of audio: {e}")
+
     def get_status(self, session_id: str) -> dict:
-        """Get capture status."""
         capture = self._captures.get(session_id)
         if not capture:
             raise ValueError(f"Capture not found: {session_id}")
@@ -858,7 +899,6 @@ class LiveCaptureService:
 
 
     def is_capturing_path(self, cache_path: Path) -> bool:
-        """Check if a live capture is currently writing to this directory."""
         target = Path(cache_path).resolve()
         for capture in self._captures.values():
             if capture["status"] not in (CaptureStatus.CONNECTING, CaptureStatus.CAPTURING):
@@ -868,19 +908,11 @@ class LiveCaptureService:
         return False
 
     @staticmethod
-    def get_live_stream_position(cache_path: Path, rewind_bytes: int = 64 * 1024) -> tuple[int, Optional[str]]:
-        """Compute (seek_byte, effective_start_utc_iso) for live audio streaming.
-
-        ffmpeg writes the AAC file in HLS-segment-sized bursts (often 15-30 s
-        of audio at a time, then idle). If the server seeks straight to EOF,
-        the browser can wait that long with zero bytes and abandon playback.
-        Rewinding by `rewind_bytes` from EOF gives the browser ~8 s of audio
-        immediately, while keeping the stream essentially live.
-
-        The returned start_utc maps audio.currentTime=0 to the wall-clock
-        time the file's bytes correspond to at `seek_byte`, computed from
-        the actual byte rate of the file (handles bitrate variation).
-        """
+    def get_live_stream_position(
+        cache_path: Path, rewind_bytes: Optional[int] = None
+    ) -> tuple[int, Optional[str]]:
+        if rewind_bytes is None:
+            rewind_bytes = _live_capture_num("liveStreamRewindBytes", 64 * 1024)
         audio_file = cache_path / "commentary.aac"
         info_file = cache_path / "audio_info.json"
         if not audio_file.exists():
@@ -918,8 +950,16 @@ class LiveCaptureService:
             effective_start = file_start_utc
         return seek_byte, effective_start.isoformat() + "Z"
 
+    @staticmethod
+    def _stop_weather_captures(cache_path) -> None:
+        for weather_capture in (forecast_capture, radar_capture):
+            try:
+                if weather_capture.active_key == str(cache_path):
+                    weather_capture.stop()
+            except Exception:
+                logger.exception("Weather capture stop failed for %s", cache_path)
+
     async def stop(self, session_id: str) -> None:
-        """Stop a live capture."""
         capture = self._captures.get(session_id)
         if not capture:
             return
@@ -932,9 +972,9 @@ class LiveCaptureService:
                 pass
             del self._tasks[session_id]
 
+        self._stop_weather_captures(capture.get("cache_path"))
         del self._captures[session_id]
         logger.info(f"Capture {session_id} stopped")
 
 
-# Global instance
 live_capture = LiveCaptureService()

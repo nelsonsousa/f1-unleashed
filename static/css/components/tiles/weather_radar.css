@@ -1,15 +1,16 @@
-/* Weather Tile */
 
-/* The track-map tile-content needs to be a positioning context so the
- * absolute weather overlay anchors here (not the page). */
+
+:root {
+    --mini-radar-size: 96px;
+    --mini-radar-border-width: 2px;
+    --mini-radar-border-color: rgba(255, 255, 255, 0.9);
+    --mini-radar-outer-ring: 0 0 0 3px rgba(0, 0, 0, 0.55);
+}
+
 .track-map-content {
     position: relative;
 }
 
-/* Weather overlay on track map — chosen anchor is set by
- * weather_radar.js via .anchor-* class so the overlay lands in a
- * spot that doesn't cover the track. Default top-left until the SVG
- * loads and positionWeatherOverlay() picks the best anchor. */
 .weather-overlay {
     position: absolute;
     z-index: 5;
@@ -21,7 +22,8 @@
     border: 1px solid rgba(255, 255, 255, 0.1);
     border-radius: 4px;
     pointer-events: auto;
-    width: 180px;
+    width: max-content;
+    min-width: 150px;
     max-width: 50%;
 }
 .weather-overlay.anchor-top-left     { top: 6px;    left: 6px;   }
@@ -33,7 +35,6 @@
 .weather-overlay.anchor-top-mid      { top: 6px;    left: 50%;   transform: translateX(-50%); }
 .weather-overlay.anchor-bottom-mid   { bottom: 6px; left: 50%;   transform: translateX(-50%); }
 
-/* Title row — "Weather" + current-conditions icon (from tomorrow.io). */
 .weather-overlay-title {
     display: flex;
     align-items: center;
@@ -44,7 +45,7 @@
 }
 .weather-overlay-title-text {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-transform: uppercase;
     color: var(--text-secondary);
     letter-spacing: 0.5px;
@@ -59,10 +60,6 @@
     height: 18px;
 }
 
-/* Precipitation tile — now a full-cover overlay on .track-map-content
- * (sibling of #trackMap), positioned so the geo-aligned Tomorrow.io
- * PNG sits over the track. Behind the track SVG via z-index so the
- * circuit lines stay readable. */
 .track-map-content > .weather-radar-map {
     position: absolute;
     top: 0;
@@ -70,28 +67,89 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    /* Rain sits ABOVE the track (z-index 2) but below the weather info overlay
-     * (z-index 5) — the streak overlay is sparse so the circuit reads through. */
     z-index: 3;
     pointer-events: none;
 }
 .track-map-content > .track-map { position: relative; z-index: 2; }
-/* SVG rain tile fills its sizing/transform wrapper div. */
-.weather-radar-tile > svg { width: 100%; height: 100%; display: block; }
 .weather-overlay { z-index: 5; }
 
-/* Weather data overlay — corner box with the live numbers + title +
- * condition icon. Fonts bumped +3 px per user spec. */
+.mini-radar {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 3px;
+    z-index: 6;
+    pointer-events: none;
+}
+.mini-radar[hidden] { display: none; }
+.mini-radar-view {
+    width: var(--mini-radar-size);
+    height: var(--mini-radar-size);
+    box-sizing: content-box;
+    background: #05060a;
+    border: var(--mini-radar-border-width) solid var(--mini-radar-border-color);
+    box-shadow: var(--mini-radar-outer-ring), 0 1px 4px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+    position: relative;
+}
+.mini-radar canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+.mini-radar-bar {
+    display: flex;
+    gap: 2px;
+    pointer-events: auto;
+}
+.mini-radar-btn {
+    width: 23px;
+    height: 22px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    background: rgba(0, 0, 0, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 4px;
+    cursor: pointer;
+}
+.mini-radar-btn:hover:not(:disabled) { background: rgba(60, 60, 60, 0.85); }
+.mini-radar-btn:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+.mini-radar-btn:disabled { opacity: 0.4; cursor: default; }
+.mini-radar-time,
+.mini-radar-scale {
+    position: absolute;
+    left: 0;
+    padding: 1px 5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: var(--fw-bold);
+    color: #fff;
+    white-space: nowrap;
+    background: #000;
+}
+.mini-radar-time { top: 0; }
+.mini-radar-scale { bottom: 0; left: 50%; transform: translateX(-50%); }
+.mini-radar-time:empty,
+.mini-radar-scale:empty { display: none; }
+.mini-radar.pos-bottom-right { bottom: 8px; right: 8px; }
+.mini-radar.pos-bottom-left  { bottom: 8px; left: 8px; }
+.mini-radar.pos-top-right    { top: 8px;    right: 8px; }
+.mini-radar.pos-top-left     { top: 8px;    left: 8px; }
+
 .weather-overlay .weather-live-data {
     display: flex;
     flex-direction: column;
     gap: 3px;
-    font-size: 14px;
+    font-size: 16px;
     color: var(--text-primary);
 }
-.weather-overlay-title-text { font-size: 14px; }
-.weather-overlay-condition svg { width: 22px; height: 22px; }
-.weather-overlay .weather-live-icon { width: 16px; height: 16px; }
+.weather-overlay-title-text { font-size: 16px; }
+.weather-overlay-condition svg { width: 25px; height: 25px; }
+.weather-overlay .weather-live-icon { width: 18px; height: 18px; }
 .weather-overlay .weather-live-item {
     display: inline-flex;
     align-items: center;
@@ -99,7 +157,6 @@
 }
 
 .weather-radar-header {
-    /* Title only — live data moved into the body. */
     display: flex;
     align-items: center;
     line-height: 1.3;
@@ -115,8 +172,6 @@
     min-height: 0;
 }
 
-/* Weather forecast widget (card 118) — a sub-section of the Current Conditions
-   overlay on the track map, below the live measurements. */
 .weather-forecast {
     display: flex;
     flex-direction: column;
@@ -136,8 +191,8 @@
 .wf-slot { display: flex; flex-direction: column; align-items: center; gap: 1px; }
 .wf-when { font-size: 14px; color: var(--text-secondary, #8a93a6); }
 .wf-icon { display: inline-flex; color: #d7dbe4; }
-.wf-icon svg { width: 24px; height: 24px; }
-.wf-rain { font-size: 12px; color: #4da3ff; font-weight: 600; }
+.wf-icon img { width: 24px; height: 24px; }
+.wf-rain { font-size: 12px; color: #4da3ff; font-weight: var(--fw-bold); }
 
 .weather-live-data {
     display: flex;
@@ -145,9 +200,9 @@
     align-items: flex-start;
     justify-content: center;
     gap: 4px;
-    flex: 0 0 20%;     /* live data takes ~20% horizontal */
+    flex: 0 0 20%;
     min-width: 0;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 17px;
     color: #ececec;
     padding: 0 8px;
@@ -166,8 +221,6 @@
     opacity: 0.7;
 }
 
-/* Map container — takes the remaining ~80%; SVG is centred and capped
- * at ~50% of tile height so it doesn't crowd out the data column. */
 .weather-radar-map {
     flex: 1 1 auto;
     height: 100%;
@@ -179,7 +232,6 @@
     overflow: hidden;
 }
 
-/* Track SVG keeps its natural "fit the box" sizing. */
 .weather-radar-map svg {
     max-width: 90%;
     max-height: 50%;
@@ -189,45 +241,11 @@
     z-index: 2;
 }
 
-/* Tomorrow.io map tiles — a centred 2x2 zoom-14 composite. Geo-aligned with
- * the track SVG so 1 m on the tile = 1 m on the SVG (`--tile-size-px`), and
- * pinned + rotated onto the track:
- *   - the element's (0,0) corner sits at the container centre (top/left 50%,
- *     transform-origin 0 0);
- *   - translate(-fx, -fy) shifts the tile so the circuit POINT within the
- *     composite (not the tile centre) lands on that centre;
- *   - rotate(--tile-rot) = -data-rotation spins the north-up tile about the
- *     pinned circuit point to match the track's baked-in orientation.
- * All vars are set by JS (maybeApplyAlignment); their fallbacks (fx=fy=0.5,
- * rot=0, size=auto) reproduce the old centred behaviour while data loads.
- * Tile typically overflows the weather container — clipped by overflow:hidden. */
-.weather-radar-tile {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform-origin: 0 0;
-    transform: rotate(var(--tile-rot, 0deg))
-               translate(calc(var(--tile-fx, 0.5) * -100%),
-                         calc(var(--tile-fy, 0.5) * -100%));
-    width: var(--tile-size-px, auto);
-    height: var(--tile-size-px, auto);
-    max-width: none;
-    max-height: none;
-    object-fit: contain;
-    pointer-events: none;
-    image-rendering: -webkit-optimize-contrast;
-    opacity: 0.8;
-}
-
 .weather-radar-precipitationIntensity {
     opacity: 0.85;
     z-index: 1;
 }
 
-/* Track outline at weather-tile scale — vector-effect keeps the stroke
- * a constant pixel width regardless of how aggressively the SVG is
- * scaled down. Use a thick, light line so the circuit silhouette
- * reads clearly behind the radar overlay. */
 .weather-radar-map svg.weather-track-svg .track,
 .weather-radar-map svg.weather-track-svg .track-outline {
     fill: none;
@@ -238,31 +256,56 @@
     stroke-linejoin: round;
 }
 
-.weather-radar-map.raining {
-    background: radial-gradient(ellipse at center, rgba(0,80,200,0.15) 0%, transparent 70%);
-}
-
-/* Wind arrow — inline immediately AFTER the wind-speed value, sized
- * to match the surrounding font (1em), no border, inherits text colour.
- * Filled triangle (no notch) so it reads as a clear direction marker. */
-.weather-live-item .wind-arrow {
-    display: inline-flex;
+.wind-overlay {
+    position: absolute;
+    top: 64px;
+    z-index: 6;
+    display: flex;
     align-items: center;
-    margin-left: 11px;
-    line-height: 0;
+    gap: 6px;
+    padding: 4px 6px;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 4px;
+    pointer-events: none;
     color: var(--text-primary);
-    width: 1em;
-    height: 1em;
 }
-.weather-live-item .wind-arrow svg {
-    width: 100%;
-    height: 100%;
+.wind-overlay[hidden] { display: none; }
+.wind-overlay.anchor-top-left { top:8px; left:8px; right:auto; bottom:auto; }
+.wind-overlay.anchor-top-right { top:8px; right:8px; left:auto; bottom:auto; }
+.wind-overlay.anchor-bottom-left { bottom:8px; left:8px; top:auto; right:auto; }
+.wind-overlay.anchor-bottom-right { bottom:8px; right:8px; top:auto; left:auto; }
+.wind-overlay.anchor-top-mid { top:8px; left:50%; right:auto; bottom:auto; transform:translateX(-50%); }
+.wind-overlay.anchor-bottom-mid { bottom:8px; left:50%; right:auto; top:auto; transform:translateX(-50%); }
+.wind-overlay.anchor-left-mid { top:50%; left:8px; right:auto; bottom:auto; transform:translateY(-50%); }
+.wind-overlay.anchor-right-mid { top:50%; right:8px; left:auto; bottom:auto; transform:translateY(-50%); }
+.mini-radar.anchor-top-left { top:8px; left:8px; right:auto; bottom:auto; }
+.mini-radar.anchor-top-right { top:8px; right:8px; left:auto; bottom:auto; }
+.mini-radar.anchor-bottom-left { bottom:8px; left:8px; top:auto; right:auto; }
+.mini-radar.anchor-bottom-right { bottom:8px; right:8px; top:auto; left:auto; }
+.mini-radar.anchor-top-mid { top:8px; left:50%; right:auto; bottom:auto; transform:translateX(-50%); }
+.mini-radar.anchor-bottom-mid { bottom:8px; left:50%; right:auto; top:auto; transform:translateX(-50%); }
+.mini-radar.anchor-left-mid { top:50%; left:8px; right:auto; bottom:auto; transform:translateY(-50%); }
+.mini-radar.anchor-right-mid { top:50%; right:8px; left:auto; bottom:auto; transform:translateY(-50%); }
+.wind-overlay.pos-top-left  { left: 8px; }
+.wind-overlay.pos-top-right { right: 8px; }
+.wind-indicator-icon {
+    color: currentColor;
+    flex-shrink: 0;
+    transform-origin: 50% 50%;
+    transition: transform 0.6s ease-out, visibility 0.2s;
+}
+.wind-indicator-text {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.25;
+    font-size: 14px;
+}
+.wind-dir-label {
+    font-size: 0.78em;
+    color: var(--text-secondary);
 }
 
-/* Weather-condition icon — current sky over the circuit (clear, cloud,
- * rain, night, …). Now mounted inside the overlay's title row (see
- * #weatherCondition); the old absolute-positioned variant is kept
- * only as a fallback when there is no title slot. */
 .weather-condition {
     color: #fff;
     display: inline-flex;
@@ -275,9 +318,6 @@
     filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.8));
 }
 
-/* Rain alert — same badge language as the position-outage warning (.pos-warning
- * in track_map.css), but blue with a water-drop icon (card Q046I51N). Server
- * computes direction + distance; --arrow-deg is set by weather_radar.js. */
 .rain-alert {
     display: flex;
     align-items: center;
@@ -285,7 +325,7 @@
     padding: 14px;
     border-radius: 6px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     line-height: 1.2;
     pointer-events: none;
     background: rgba(60, 140, 255, 0.15);
@@ -293,16 +333,5 @@
     border: 1px solid var(--c-blue, #57a6ff);
 }
 .rain-alert.hidden { display: none; }
-/* Drop + chevrons are self-contained SVG files (colour + march animation live
- * inside them); the CSS only sizes them and aims the chevrons. */
 .rain-alert-icon { width: 36px; height: 36px; flex-shrink: 0; }
 .rain-alert-msg { white-space: nowrap; }
-/* Chevrons rotate to the heading the rain is moving in (--arrow-deg, already
- * offset by the circuit rotation in weather_radar.js). */
-.rain-alert-arrows {
-    width: 36px;
-    height: 36px;
-    flex-shrink: 0;
-    transform: rotate(var(--arrow-deg, 0deg));
-    transform-origin: 50% 50%;
-}

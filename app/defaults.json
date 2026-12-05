@@ -1,0 +1,141 @@
+{
+  "debug": false,
+  "telemetry": false,
+  "cacheDir": "",
+  "audio": {
+    "practice": true,
+    "qualifying": true,
+    "race": true
+  },
+  "live": {
+    "delaySeconds": 5
+  },
+  "teamRadio": {
+    "practice": true,
+    "qualifying": true,
+    "race": true
+  },
+  "keepFiles": {
+    "practice": true,
+    "qualifying": true,
+    "race": true
+  },
+  "teamRadioAutoplay": false,
+  "ds": {
+    "url": "https://f1unleashed.nelsonsousa.pt",
+    "key": ""
+  },
+  "metrics": {
+    "clientBeacon": true
+  },
+  "ntfy": {
+    "webhookUrl": "",
+    "sessionLive": true,
+    "preSession": true,
+    "preSessionLeadMinutes": 60,
+    "tokenExpiry": true,
+    "repeat": false,
+    "newTopicDetected": true
+  },
+  "alerts": {
+    "favouriteDrivers": [],
+    "favouriteTeams": []
+  },
+  "auth": {
+    "expiryWarningHours": 24.0,
+    "expiryCheckIntervalSeconds": 3600,
+    "loginAttemptMaxMinutes": 15
+  },
+  "scheduler": {
+    "scheduleRefreshIntervalSeconds": 3600,
+    "scheduleSelfHealIntervalSeconds": 3600,
+    "serverReadyGraceSeconds": 5,
+    "loginMilestonesHours": [24, 12, 6, 3, 2, 1],
+    "pollDefaultSeconds": 3600,
+    "pollNearSeconds": 300,
+    "pollImminentSeconds": 60,
+    "pollErrorRecoverySeconds": 60,
+    "trackMapDiscoveryDailyIntervalSeconds": 86400,
+    "trackMapDiscoveryHourlyIntervalSeconds": 3600
+  },
+  "trackMap": {
+    "buildTimeoutSeconds": 300
+  },
+  "endpoints": {
+    "f1LivetimingBase": "https://livetiming.formula1.com",
+    "f1LivetimingStaticPath": "/static",
+    "f1LivetimingSessionInfoPath": "/SessionInfo.json",
+    "f1CalendarIcsUrl": "https://f1calendar.com/download/f1-calendar_p1_p2_p3_q_gp.ics"
+  },
+  "livetimingFetch": {
+    "userAgent": "F1-Timing-App/1.0",
+    "requestTimeoutSeconds": 60,
+    "downloadConcurrency": 5,
+    "completenessTailBytes": 65536,
+    "topicRetries": 3,
+    "topicRetryBaseSeconds": 1,
+    "sessionInfoCacheTtlSeconds": 60,
+    "audioChunkBytes": 16384,
+    "audioIdleTimeoutSeconds": 60.0
+  },
+  "signalr": {
+    "connectionPath": "/signalrcore",
+    "negotiatePath": "/signalrcore/negotiate",
+    "timeoutSeconds": 120,
+    "reconnectBaseSeconds": 5.0,
+    "reconnectMaxSeconds": 60.0,
+    "maxReconnectAttempts": 0
+  },
+  "weather": {
+    "cacheTtlHours": 6,
+    "forecastUrl": "https://api.open-meteo.com/v1/forecast",
+    "archiveUrl": "https://archive-api.open-meteo.com/v1/archive",
+    "hourlyParams": "temperature_2m,windspeed_10m,winddirection_10m,cloudcover,precipitation,weather_code,is_day",
+    "archiveCutoffDays": 5,
+    "radar": {
+      "defaultLayer": "precipitationIntensity",
+      "dbzRainMin": 7,
+      "pastFrames": 7
+    }
+  },
+  "races": {
+    "startedGraceMinutes": 10
+  },
+  "liveCapture": {
+    "audioWatchdog": {
+      "checkIntervalSeconds": 10,
+      "staleSeconds": 90,
+      "windDownSeconds": 600
+    },
+    "signalrWatchdog": {
+      "stallSeconds": 60
+    },
+    "liveStreamRewindBytes": 65536
+  },
+  "audioPdtTracker": {
+    "startPollSeconds": 1.0,
+    "steadyPollSeconds": 5.0,
+    "ffmpegLogTimeoutSeconds": 20.0,
+    "startTimeoutSeconds": 60.0,
+    "playlistFailTimeoutSeconds": 90,
+    "liveStartIndex": 3,
+    "subPlaylistResolveRetries": 6,
+    "requestTimeoutSeconds": 5
+  },
+  "teamColors": {
+    "byCarNumber": {
+      "1": "#ff8000", "81": "#ff8000",
+      "3": "#1e3d7b", "6": "#1e3d7b",
+      "16": "#e8002d", "44": "#e8002d",
+      "12": "#00d4be", "63": "#00d4be",
+      "14": "#1a7a5a", "18": "#1a7a5a",
+      "10": "#00a1e8", "43": "#00a1e8",
+      "23": "#0f4c91", "55": "#0f4c91",
+      "30": "#2d826d", "41": "#2d826d",
+      "31": "#ffffff", "87": "#ffffff",
+      "5": "#990000", "27": "#990000",
+      "11": "#6e6e70", "77": "#6e6e70"
+    },
+    "default": "#888888"
+  }
+}

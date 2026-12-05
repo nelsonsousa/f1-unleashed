@@ -1,18 +1,8 @@
-"""
-Race Control Processor — race control messages, sector flags, driver flags.
+"""Race control processor."""
 
-Subscribes to: RaceControlMessages
-Emits:
-  - raceControlMessage   one {timestamp, color, message} per NEW message
-                         (single message, not an accumulating list — the client
-                         appends; each is one DB row)
-  - yellowFlag           (list of sectors currently under yellow — current state)
-
-Tracks last seen message index to avoid re-processing accumulated history.
-"""
-
+import re
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from app.processing.message_bus import SessionMessageBus
 from app.processing.processors.base import Processor
@@ -35,11 +25,8 @@ def _flag_to_color(flag: str) -> str:
     return flag.lower()
 
 
-# Keyword tests for penalty-related race-control messages so the tile
-# can display them in orange (race only — F1's RCM message text covers
-# all common penalty types).
 _PENALTY_KEYWORDS = (
-    "PENALTY",       # catches "5 SECOND PENALTY", "TIME PENALTY", etc.
+    "PENALTY",
     "DRIVE THROUGH",
     "STOP AND GO",
     "STOP/GO",
@@ -57,16 +44,6 @@ def _is_penalty_message(message: str) -> bool:
 
 
 def _other_message_color(message: str) -> str:
-    """Display colour for Category='Other' RCM (stewards / penalty text).
-
-    F1 gives these no structured field, so they're matched on the message:
-      UNDER INVESTIGATION                  → yellow (active, in-session)
-      penalty awarded (not noted/served)   → orange
-      everything else                      → clear
-        (WILL BE INVESTIGATED = post-session, no in-session penalty; NOTED =
-         record only; PENALTY ... SERVED = after-the-fact; plus track limits,
-         track surface, recovery, weather, session-info messages)
-    """
     upper = (message or "").upper()
     if "UNDER INVESTIGATION" in upper:
         return "yellow"
@@ -77,13 +54,19 @@ def _other_message_color(message: str) -> str:
     return "clear"
 
 
+_OVERTAKE_RE = re.compile(r"^OVERTAKE (ENABLED|DISABLED)$")
+_GRIP_RE = re.compile(r"^(NORMAL|LOW) GRIP CONDITIONS$")
+
+
 class RaceControlProcessor(Processor):
-    """Processes race control messages into display topics."""
+    """Race control processor."""
 
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)
         self._yellow_sectors: set[int] = set()
         self._last_key: int = -1
+        self._overtake_status: Optional[str] = None
+        self._grip_status: Optional[str] = None
 
     def subscribe(self) -> None:
         self._bus.on("RaceControlMessages", self._handle)
@@ -97,7 +80,6 @@ class RaceControlProcessor(Processor):
             return
 
         if isinstance(messages, dict):
-            # Dict keyed by index — only process new entries
             for key_str, msg in sorted(messages.items(), key=lambda x: int(x[0]) if x[0].isdigit() else 0):
                 if not isinstance(msg, dict):
                     continue
@@ -110,7 +92,6 @@ class RaceControlProcessor(Processor):
                 self._last_key = idx
                 self._process_msg(msg, clock_time)
         else:
-            # List — track by position index
             for i, msg in enumerate(messages):
                 if not isinstance(msg, dict):
                     continue
@@ -126,10 +107,6 @@ class RaceControlProcessor(Processor):
         scope = (msg.get("Scope") or "").upper()
         flag = msg.get("Flag", "")
 
-        # raceControlMessage — one message per new RCM (the client appends).
-        # Colour is fully server-computed: Flag carries the flag colour,
-        # SafetyCar is yellow, and "Other" (stewards/penalties — no structured
-        # field) is text-matched (see _other_message_color).
         if category == "Flag":
             color = _flag_to_color(flag)
         elif category == "SafetyCar":
@@ -143,7 +120,8 @@ class RaceControlProcessor(Processor):
             "message": message,
         }, clock_time)
 
-        # Sector flags
+        self._handle_overtake_grip(message, clock_time)
+
         if category == "Flag":
             if scope == "SECTOR":
                 sector = msg.get("Sector")
@@ -163,6 +141,21 @@ class RaceControlProcessor(Processor):
                     self._yellow_sectors.clear()
                     self._bus.emit("yellowFlag", [], clock_time)
 
-            # (DRIVER-scope flags used to emit a `driverFlag` topic that had ZERO
-            # consumers — no client tile and no server processor — yet it was
-            # persisted to the DB and streamed to every client. Removed. hE3bdGqZ)
+    def _handle_overtake_grip(self, message: str, clock_time: datetime) -> None:
+        upper = (message or "").upper().strip()
+
+        m = _OVERTAKE_RE.match(upper)
+        if m:
+            status = m.group(1).lower()
+            if status != self._overtake_status:
+                self._overtake_status = status
+                self._bus.emit("overtakeMode", status, clock_time)
+            return
+
+        m = _GRIP_RE.match(upper)
+        if m:
+            status = m.group(1).lower()
+            if status != self._grip_status:
+                self._grip_status = status
+                self._bus.emit("straightMode", {"grip": status}, clock_time)
+

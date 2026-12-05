@@ -1,4 +1,3 @@
-"""WB-7 — HTTP-level contract tests for app/routers/telemetry.py."""
 import json
 import unittest
 from unittest import mock

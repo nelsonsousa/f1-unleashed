@@ -1,8 +1,4 @@
-"""WB-9 batch 1 — TeamRadioProcessor: the initial subscribe backlog (a LIST of
-pre-session clips) is seen but never played; incremental live clips (a DICT,
-one at a time) are emitted for playback at their broadcast Utc, deduped by
-Path.
-"""
+"""Wb9 team radio processor."""
 import unittest
 from datetime import datetime, timezone
 
@@ -47,7 +43,7 @@ class TeamRadioProcessorTests(unittest.TestCase):
         clip = {"Path": "team_radio/44_3.mp3", "RacingNumber": "44",
                 "Utc": "2026-07-18T10:10:00.000Z"}
         bus.emit("TeamRadio", {"Captures": {"0": clip}}, ct)
-        bus.emit("TeamRadio", {"Captures": {"0": clip}}, ct)   # same path again
+        bus.emit("TeamRadio", {"Captures": {"0": clip}}, ct)
         self.assertEqual(len(got), 1, "repeated Path must not be replayed")
 
     def test_missing_captures_field_is_ignored(self):

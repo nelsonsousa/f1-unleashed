@@ -1,0 +1,167 @@
+{
+  "ArchiveStatus": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "AudioStreams": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "CarData.z": {
+    "accumulatingArray": false,
+    "compressed": true,
+    "raceOnly": false
+  },
+  "ChampionshipPrediction": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "ContentStreams": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "CurrentTyres": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "DriverList": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "DriverRaceInfo": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "DriverTracker": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "ExtrapolatedClock": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "Heartbeat": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "LapCount": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "LapSeries": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "OvertakeSeries": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "PitLaneTimeCollection": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "PitStop": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "PitStopSeries": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": true
+  },
+  "Position.z": {
+    "accumulatingArray": false,
+    "compressed": true,
+    "raceOnly": false
+  },
+  "RaceControlMessages": {
+    "accumulatingArray": true,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "SessionData": {
+    "accumulatingArray": true,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "SessionInfo": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "SessionStatus": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TeamRadio": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TimingAppData": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TimingData": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TimingDataF1": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TimingStats": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TlaRcm": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TopThree": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TrackStatus": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "TyreStintSeries": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "WeatherData": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  },
+  "WeatherDataSeries": {
+    "accumulatingArray": false,
+    "compressed": false,
+    "raceOnly": false
+  }
+}

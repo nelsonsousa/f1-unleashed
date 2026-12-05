@@ -1,0 +1,15 @@
+{
+  "name": "f1unleashed-frontend-tests",
+  "private": true,
+  "description": "Test tooling only. The shipped frontend has no build step and no runtime npm dependencies.",
+  "scripts": {
+    "test:node": "node --test tests/*.mjs",
+    "coverage:node": "c8 --all --src=static/js --include='static/js/**' --reporter=lcov --reporter=cobertura --reporter=json-summary --reporter=text-summary --reports-dir=js-coverage node --test tests/*.mjs"
+  },
+  "devDependencies": {
+    "c8": "12.0.0"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}

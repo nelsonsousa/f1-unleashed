@@ -1,12 +1,12 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>F1 Unleashed — User guide</title>
-    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+{% extends "document.html" %}
+
+{% block title %}F1 Unleashed — User guide{% endblock %}
+
+{% block head_assets %}
     <link rel="stylesheet" href="{{ asset('css/help.css') }}">
-</head>
+{% endblock %}
+
+{% block document_body %}
 <body>
     <div class="help-wrap">
         <header class="help-bar">
@@ -21,4 +21,4 @@
         <article class="help-content">{{ content | safe }}</article>
     </div>
 </body>
-</html>
+{% endblock %}

@@ -1,0 +1,12 @@
+{"Type": "SessionInfo", "DateTime": "2026-07-18T14:00:00.100Z", "Json": {"Meeting": {"Name": "Test Grand Prix", "Location": "Testville"}, "Name": "Race", "Type": "Race", "StartDate": "2026-07-18T14:00:00", "GmtOffset": "01:00:00"}}
+{"Type": "Heartbeat", "DateTime": "2026-07-18T14:00:01.000Z", "Json": {"Utc": "2026-07-18T14:00:01Z"}}
+{"Type": "TrackStatus", "DateTime": "2026-07-18T14:00:02.000Z", "Json": {"Status": "1", "Message": "AllClear"}}
+{"Type": "WeatherData", "DateTime": "2026-07-18T14:00:03.000Z", "Json": {"AirTemp": "22.4", "TrackTemp": "31.0"}}
+{"Type": "Heartbeat", "DateTime": "2026-07-18T14:00:04.000Z", "Json": {"Utc": "2026-07-18T14:00:04Z"}}
+{"Type": "RaceControlMessages", "DateTime": "2026-07-18T14:00:05.000Z", "Json": {"Messages": {"1": {"Message": "GREEN LIGHT - PIT EXIT OPEN"}}}}
+{"Type": "CarData.z", "DateTime": "2026-07-18T14:00:06.000Z", "Json": "eJyrVnJOLCpWslKoVjIEk84ZiXl5qTkQIQMgaWhgaWBQCwQADh0MaQ=="}
+{"Type": "Heartbeat", "DateTime": "2026-07-18T14:00:07.000Z", "Json": {"Utc": "2026-07-18T14:00:07Z"}}
+{"Type": "TimingData", "DateTime": "2026-07-18T14:00:08.000Z", "Json": {"Lines": {"1": {"Position": "1"}}}}
+{"Type": "WeatherData", "DateTime": "2026-07-18T14:00:09.000Z", "Json": {"AirTemp": "22.5", "TrackTemp": "31.1"}}
+{"Type": "Heartbeat", "DateTime": "2026-07-18T14:00:10.000Z", "Json": {"Utc": "2026-07-18T14:00:10Z"}}
+{"Type": "SessionStatus", "DateTime": "2026-07-18T14:00:11.000Z", "Json": {"Status": "Finalised"}}

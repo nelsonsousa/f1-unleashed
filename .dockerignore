@@ -1,7 +1,6 @@
-# WB-11 (Trello YVCb5HAF) — keep the build context to what the test images
-# actually need. `venv` in particular is a symlink to a sibling checkout
-# outside this build context (see CLAUDE.local.md's worktree layout) and
-# must never be sent to the daemon.
+# Keep the build context to what the test images actually need. `venv` in
+# particular is a symlink to a sibling checkout outside this build context
+# and must never be sent to the daemon.
 venv
 log
 .git
@@ -12,6 +11,21 @@ __pycache__
 .pytest_cache
 .coverage
 coverage.xml
-docs
 DECISIONS.md
-DOCUMENTATION.md
+
+# Agent scratch state: stale worktree checkouts under .claude/worktrees/
+# carry their own nested venv/ and log/app.log, plus a .git pointer file
+# whose contents are an absolute local machine path -- none of that belongs
+# in a distribution image's build context.
+.claude
+.DS_Store
+
+# instance.env is gitignored and per-checkout (this checkout's copy
+# hardcodes PORT=1984 and a devData path
+# outside the build context). Baking it in would silently override the
+# distribution image's PORT=1950 and F1_DATA_HOME — the script sources it
+# unconditionally and it wins over both `ENV` and `docker run -e`.
+instance.env
+
+# Host-mounted test output, never part of an image build context
+test-output

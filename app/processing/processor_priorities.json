@@ -1,0 +1,24 @@
+{
+  "priorities": {
+    "SessionInfoProcessor": 10,
+    "ClockProcessor": 20,
+    "ChampionshipProcessor": 30,
+    "DriverListProcessor": 40,
+    "TimingProcessor": 50,
+    "TyreProcessor": 70,
+    "DriverPaceProcessor": 80,
+    "SectorColourProcessor": 90,
+    "BestSectorProcessor": 100,
+    "RaceControlProcessor": 110,
+    "FiaStewardsProcessor": 120,
+    "TrackDataProcessor": 125,
+    "LivePositionProcessor": 130,
+    "LiveTelemetryProcessor": 150,
+    "TelemetryLapProcessor": 160,
+    "TrackStatusProcessor": 190,
+    "WeatherProcessor": 200,
+    "TeamRadioProcessor": 210,
+    "HeartbeatProcessor": 220,
+    "DashboardAutoSelectProcessor": 240
+  }
+}

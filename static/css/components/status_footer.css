@@ -1,4 +1,3 @@
-/* Status footer (card 20) — half-header-height health bar at the window bottom. */
 
 .status-footer {
     flex: 0 0 24px;
@@ -9,7 +8,7 @@
     padding: 0 12px;
     background: #0c0e12;
     border-top: 1px solid var(--border, #222);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-secondary, #9aa);
     user-select: none;
@@ -22,7 +21,8 @@
     align-items: center;
     gap: 5px;
 }
-.sf-item.hidden { display: none; }   /* live-only items in replay */
+.sf-item.hidden { display: none; }
+.sf-key-rejected { color: #ff5c5c; font-weight: var(--fw-bold); }
 .sf-label {
     color: #6b7280;
     text-transform: uppercase;
@@ -30,7 +30,7 @@
     font-size: 10px;
 }
 .sf-val { color: #d2d6de; }
-.sf-mode { font-weight: 700; letter-spacing: 0.5px; color: #d2d6de; }
+.sf-mode { font-weight: var(--fw-bold); letter-spacing: 0.5px; color: #d2d6de; }
 
 .sf-dot,
 .sf-light {
@@ -51,23 +51,6 @@
 .sf-light.yellow { background: #ffcc00; }
 .sf-light.red { background: #ff3b30; }
 .sf-light.grey { background: #555; }
-
-/* Data-health boxes (TIMING / TELEMETRY / POSITION), coloured by the fraction of
-   on-track drivers affected. */
-.sf-health { gap: 4px; }
-.sf-hbox {
-    padding: 1px 5px;
-    border-radius: 3px;
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.3px;
-    cursor: default;
-}
-.sf-hbox.h-green  { background: rgba(40, 201, 63, 0.16); color: #3ad24d; }
-.sf-hbox.h-yellow { background: rgba(255, 204, 0, 0.18); color: #ffcc00; }
-.sf-hbox.h-orange { background: rgba(255, 149, 0, 0.20); color: #ff9f0a; }
-.sf-hbox.h-red    { background: rgba(255, 59, 48, 0.22); color: #ff4d42; }
-.sf-hbox.h-off    { background: rgba(255, 255, 255, 0.06); color: #7a828c; }  /* session ended — neutral */
 
 @keyframes sf-pulse {
     0%, 100% { opacity: 1; }

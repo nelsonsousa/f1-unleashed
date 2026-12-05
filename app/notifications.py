@@ -1,9 +1,4 @@
-"""Outbound dev/ops notifications via a configured webhook.
-
-Reads the webhook URL from settings (`ntfy.webhookUrl`) and posts to
-ntfy / Discord / Slack / generic JSON depending on the URL.
-No-op (returns False) when no webhook is configured.
-"""
+"""Notifications."""
 
 import logging
 
@@ -16,13 +11,15 @@ def send_notification(
     priority: str = "default",
     tags: str = "formula1",
 ) -> bool:
-    """Send a notification via the configured webhook. Returns success."""
+    """Send notification."""
     import requests
 
     from app import settings
-    webhook_url = settings.get("ntfy.webhookUrl")
+    webhook_url = (settings.get("ntfy.webhookUrl") or "").strip()
     if not webhook_url:
         return False
+    if not webhook_url.lower().startswith(("http://", "https://")):
+        webhook_url = f"https://{webhook_url}"
 
     try:
         if "ntfy.sh" in webhook_url or "ntfy." in webhook_url:
@@ -42,5 +39,5 @@ def send_notification(
         logger.info(f"Notification sent: {title}")
         return True
     except Exception as e:
-        logger.error(f"Failed to send notification: {e}")
+        logger.error(f"Failed to send notification: {type(e).__name__}")
         return False

@@ -1,4 +1,4 @@
-/* Header Bar */
+
 .header {
     display: flex;
     align-items: center;
@@ -7,8 +7,6 @@
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     height: 48px;
-    /* Equal gap between every header group (event-name, track-status,
-     * clocks, audio-controls, playback-controls, close-button). */
     gap: 24px;
 }
 
@@ -23,7 +21,7 @@
 
 .session-title {
     font-size: 18px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
@@ -31,8 +29,6 @@
     min-width: 0;
 }
 
-/* Solid red pill with white text so the session badge pops, sized + framed to
-   match the track-status widget so the two read as a matching pair (emgy6Lmo). */
 .session-badge {
     font-size: 15px;
     height: 38px;
@@ -44,23 +40,22 @@
     border: 1px solid var(--accent);
     border-radius: 4px;
     color: #ffffff;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-transform: uppercase;
     white-space: nowrap;
     flex-shrink: 0;
 }
 
-/* Track Status Display — narrower to make room for the audio scrubber. */
 .track-status {
     display: flex;
     align-items: center;
     gap: 8px;
     padding: 0 8px;
-    height: 38px;              /* match the clocks/audio/controls boxes (emgy6Lmo) */
+    height: 38px;
     box-sizing: border-box;
     border-radius: 4px;
     font-size: 14px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-transform: uppercase;
     width: 9%;
     min-width: 90px;
@@ -73,6 +68,15 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.track-status-logo {
+    height: 27px;
+    width: auto;
+    display: block;
 }
 
 .track-status.green {
@@ -99,14 +103,12 @@
     border: 1px solid var(--text-secondary);
 }
 
-/* Pre-session "Track Clear" indicator — white text on transparent. */
 .track-status.track-clear {
     background: transparent;
     color: var(--text-primary);
     border: 1px solid var(--text-secondary);
 }
 
-/* Blink twice on a status change to draw the eye, then settle (HBAKIcye). */
 .track-status.ts-blink {
     animation: ts-blink 0.7s ease-in-out 2;
 }
@@ -115,16 +117,12 @@
     50%      { opacity: 0.2; }
 }
 
-/* Clock Display */
 .clocks {
     display: flex;
     gap: 24px;
     align-items: center;
     flex: 0 0 auto;
     justify-content: center;
-    /* Box the two clocks to match the audio + playback control blocks.
-     * Content-sized (no fixed width %) so the border hugs the text
-     * just like the other groups. */
     height: 38px;
     box-sizing: border-box;
     padding: 0 12px;
@@ -138,16 +136,16 @@
 
 .clock-label {
     font-size: 12px;
-    color: var(--text-secondary);   /* was --text-muted — too faint to read (QQ2vPy4e) */
+    color: var(--text-secondary);
     text-transform: uppercase;
     letter-spacing: 1px;
 }
 
 .clock-value {
     font-size: 16px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     font-variant-numeric: tabular-nums;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     white-space: nowrap;
 }
 
@@ -159,9 +157,6 @@
     color: var(--green);
 }
 
-/* Audio output device picker — small inline select. Uses setSinkId
- * to pin F1Unleashed's commentary to a chosen device regardless of
- * the system default. */
 .audio-output-label {
     font-size: 11px;
     color: #aaa;
@@ -177,9 +172,6 @@
     max-width: 140px;
 }
 
-/* SYNC TO panel — "SYNC TO" label on top, two buttons (previous / next marker)
- * below. Markers are wall-clock minutes / session-clock minutes / lap starts;
- * clicking a button seeks playback there (see header.js updateSyncButtons). */
 .sync-controls {
     display: flex;
     flex-direction: row;
@@ -193,20 +185,17 @@
     height: 38px;
     box-sizing: border-box;
 }
-/* "SYNC TO" / mode stacked on two lines, left of the button. */
 .sync-to-title {
     display: flex;
     flex-direction: column;
     line-height: 1.15;
     text-align: left;
 }
-/* .btn.btn-sync (not just .btn-sync) — the base .btn rule is defined later in
-   this file, so at equal specificity it would override a bare .btn-sync. */
 .btn.btn-sync {
     font-size: 16px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     font-variant-numeric: tabular-nums;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     line-height: 1;
     height: auto;
     padding: 4px 8px;
@@ -266,10 +255,6 @@
 .sync-status.ok { color: #00ff88; }
 .sync-status.error { color: #ff5555; }
 
-/* Audio Controls — status light, mute, audio play, scrubber, offset.
- * 1px white border + rounded corners visually separate the block.
- * margin-right adds breathing room before the data play/pause button
- * so the two control groups don't crowd each other. */
 .audio-controls {
     display: flex;
     align-items: center;
@@ -283,7 +268,6 @@
     box-sizing: border-box;
 }
 
-/* Traffic-light status indicator. JS toggles .green / .yellow / .red. */
 .audio-status-light {
     width: 10px;
     height: 10px;
@@ -297,7 +281,6 @@
 .audio-status-light.yellow { background: #f5c518; box-shadow: 0 0 6px rgba(245,197,24,0.5); }
 .audio-status-light.red    { background: #ff4040; box-shadow: 0 0 6px rgba(255,64,64,0.5); }
 
-/* Audio play/pause — same shape as the main play but slimmer. */
 .btn-audio-play {
     padding: 4px 10px;
     font-size: 14px;
@@ -306,21 +289,15 @@
 }
 .btn-audio-play.playing { background: var(--green, #22c55e); border-color: var(--green, #22c55e); color: #fff; }
 
-/* Audio offset input. Editable 0.1 s precision, value applied on
- * Enter or focus-out via the JS handler. */
 .audio-delay-label {
     font-size: 11px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-transform: uppercase;
     letter-spacing: 0.5px;
     color: var(--text-secondary);
     flex-shrink: 0;
 }
-/* Extra left margin so the audio play button and the delay label
- * aren't crowded together — visually separates audio playback control
- * from the delay adjustment. */
 .audio-delay-label-spaced { margin-left: 16px; }
-/* Two-line AUDIO / DELAY label stack, matching the SYNC TO title (82rHOM2K). */
 .audio-delay-title {
     display: flex;
     flex-direction: column;
@@ -329,7 +306,6 @@
     margin-left: 16px;
 }
 
-/* Volume slider — slim horizontal range between mute and audio-play. */
 .volume-slider {
     width: 64px;
     height: 4px;
@@ -366,7 +342,7 @@
     border-radius: 3px;
     background: var(--bg-tertiary);
     color: var(--text-primary);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     text-align: right;
     flex-shrink: 0;
@@ -376,10 +352,8 @@
     border-color: var(--accent);
 }
 
-/* (Audio scrubber removed — Audio Delay input box alone now controls
- * the audio-vs-data relationship.) */
 .audio-time {
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     color: var(--text-primary);
     min-width: 64px;
@@ -392,8 +366,6 @@
 }
 
 .audio-controls.disabled {
-    /* No audio commentary for this session — fade the whole block and
-     * make it non-interactive so the user doesn't waste a click. */
     opacity: 0.35;
     pointer-events: none;
     border-color: rgba(255, 255, 255, 0.2);
@@ -435,23 +407,12 @@
     border-color: var(--accent);
 }
 
-/* (Stale duplicate of .volume-slider removed — canonical rule lives
- * up in the audio-controls block above.) */
-
-/* Controls — data play/pause + speed + scrubber.
- *   margin-left: 100px → fixed gap between Audio Delay and play button.
- *   margin-right: 100px → leave space before the close button.
- *   flex: 1 → fill all remaining header width with the scrubber.
- *   border + padding visually group the data playback controls (matches
- *   the audio-controls block). */
 .controls {
     display: flex;
     align-items: center;
     flex: 1;
     gap: 12px;
     min-width: 0;
-    /* Spacing to neighbours comes from .header's gap (24 px); no
-     * margin overrides here so the gap is uniform across the header. */
     padding: 0 10px;
     border: 1px solid rgba(255, 255, 255, 0.6);
     border-radius: 6px;
@@ -467,7 +428,7 @@
     border-radius: 4px;
     cursor: pointer;
     font-size: 16px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     transition: all 0.15s;
 }
 
@@ -479,9 +440,6 @@
     transform: scale(0.95);
 }
 
-/* Close (X) button — top-right corner; goes back in browser history.
- * Red background + white border + white X, sized to match play/pause
- * so it stands out as a primary action. */
 .btn-close {
     margin-left: auto;
     background: var(--accent);
@@ -499,7 +457,6 @@
     color: #ffffff;
 }
 
-/* Audio sync controls — manual offset nudges + decouple toggle. */
 .audio-sync-controls {
     display: inline-flex;
     align-items: center;
@@ -513,9 +470,9 @@
     background: transparent;
     border: 1px solid var(--border);
     color: var(--text-secondary);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 11px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     padding: 2px 6px;
     border-radius: 3px;
     cursor: pointer;
@@ -531,9 +488,6 @@
     color: #ffffff;
     border-color: var(--accent);
 }
-/* (Older duplicate kept here for backwards-compat; the canonical
- * .audio-time rule is in the audio-controls block above. Properties
- * here cascade-overlap harmlessly with the newer rule.) */
 
 .btn-play {
     background: var(--accent);
@@ -554,19 +508,15 @@
     background: #00b000;
 }
 
-/* Speed Control */
 .btn-speed {
     min-width: 48px;
     font-variant-numeric: tabular-nums;
 }
 
-/* Hidden in LIVE (the LIVE button takes its place). */
 .btn-speed.hidden {
     display: none;
 }
 
-/* Go-Live button (live mode only) */
-/* Lagging behind the live edge: black + white text (click to catch up). */
 .btn-go-live {
     min-width: 56px;
     font-size: 12px;
@@ -580,7 +530,6 @@
     display: none;
 }
 
-/* Streaming the most recent data: red + white text. */
 .btn-go-live.at-live {
     background: #e10600;
     border-color: #e10600;
@@ -592,7 +541,6 @@
     background: #e10600;
 }
 
-/* Control-bar buttons: uniform height so play/pause matches Speed/LIVE (0kyhyv9Y). */
 .btn-play, .btn-speed, .btn-go-live {
     height: 30px;
     padding-top: 0;
@@ -602,7 +550,6 @@
     align-items: center;
     justify-content: center;
 }
-/* Speed + LIVE: thin border + red hover, matching the Sync button. */
 .btn-speed, .btn-go-live {
     border: 1px solid rgba(255, 255, 255, 0.3);
 }
@@ -612,21 +559,14 @@
     color: #fff;
 }
 
-/* Scrubber */
 .scrubber {
+    display: flex;
     flex: 1;
-    /* Trimmed from 150px to make room for the audio Delay input. */
     min-width: 120px;
     position: relative;
     height: 32px;
 }
 
-/* Scrubber line + end-caps. Placed at 2/3 of the scrubber height (=
- * lower portion) so the upper portion is available for the flag
- * markers floating above. The two caps are short vertical bars at
- * 0 % and 100 % so the scrubber's extent is visible even before any
- * event markers populate the strip. Drawn via ::before / ::after on
- * the line so we don't need extra DOM. */
 .scrubber-line {
     width: 100%;
     height: 2px;
@@ -651,9 +591,6 @@
 .scrubber-line::before { left: 0; }
 .scrubber-line::after  { left: 100%; }
 
-/* Playback head — circular thumb, same shape/feel as the volume slider
- * thumb so the two "where am I" indicators read consistently. Centred
- * on the scrubber line (= 2/3 of scrubber height). */
 .scrubber-dot {
     position: absolute;
     top: 66.67%;
@@ -677,8 +614,8 @@
     border-radius: 4px;
     padding: 4px 10px;
     font-size: 13px;
-    font-weight: 600;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-weight: var(--fw-bold);
+    font-family: var(--font-mono);
     white-space: nowrap;
     opacity: 0;
     pointer-events: none;
@@ -688,7 +625,6 @@
     z-index: 100;
 }
 
-/* Event markers on scrubber */
 .scrubber-events {
     position: absolute;
     top: 0;
@@ -738,9 +674,6 @@
     transform-origin: top center;
 }
 
-/* Scrubber flag markers — centred at 1/3 of scrubber height (= the
- * upper third), so the icons sit clearly above the scrubber line
- * which lives at the 2/3 mark. */
 .scrubber-flag {
     position: absolute;
     top: 33.33%;
@@ -760,15 +693,6 @@
 .scrubber-flag.chequered { color: #ffffff; }
 .scrubber-flag:hover { transform: translate(-50%, -50%) scale(1.4); }
 
-/* No-spoiler rule (DISABLED — kept for reference): markers ahead of the playhead used to
-   be tagged .evt-spoiler in header.js and hidden by the rule below until the playhead
-   crossed them. Both the JS tagging and this rule are removed — every marker now shows.
-   Re-enabling needs the header.js class tagging restored as well as un-commenting this.
-.scrubber-event.evt-spoiler,
-.scrubber-flag.evt-spoiler { display: none; } */
-
-
-/* Live button */
 .scrubber-live {
     position: absolute;
     right: -4px;
@@ -777,7 +701,7 @@
     background: #e10600;
     color: #fff;
     font-size: 9px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     padding: 2px 5px;
     border-radius: 3px;
     cursor: pointer;
@@ -787,7 +711,6 @@
 }
 .scrubber-live:hover { background: #ff2020; }
 
-/* Live mode — same red base, pulsing. */
 .session-badge.live {
     animation: pulse 2s infinite;
 }
@@ -797,8 +720,6 @@
     50% { opacity: 0.6; }
 }
 
-/* Manual audio delay input. Small numeric box next to the output picker;
- * uses the same look as the volume slider container. */
 .audio-manual-delay {
     width: 50px;
     height: 22px;

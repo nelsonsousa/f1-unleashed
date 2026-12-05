@@ -1,0 +1,22 @@
+.ps-glow-gain, .ps-glow-lose {
+    position: relative;
+    z-index: 1;
+    border-radius: 3px;
+    animation-name: ps-glow-gold;
+    animation-duration: 1.5s;
+    animation-timing-function: ease-out;
+    animation-fill-mode: forwards;
+}
+
+@keyframes ps-glow-gold {
+    0%, 66.6% {
+        box-shadow: 0 0 22px 6px rgba(255, 204, 0, 0.9), inset 0 0 14px 4px rgba(255, 204, 0, 0.75);
+    }
+    100% {
+        box-shadow: 0 0 22px 6px rgba(255, 204, 0, 0), inset 0 0 14px 4px rgba(255, 204, 0, 0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ps-glow-gain, .ps-glow-lose { animation: none; }
+}

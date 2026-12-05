@@ -1,88 +1,75 @@
-/**
- * F1 Live Timing - Base
- *
- * Core functionality:
- * - WebSocket connection to server
- * - Message bus for component communication
- * - Server handles all playback, seeking, and processing
- *
- * Protocol:
- *   state:full     → session metadata + events list (on connect)
- *   state:restore  → latest state per topic (on connect + seek)
- *   state:clock    → playback clock update (offset, duration, speed)
- *   state:status   → playback status (isPlaying, speed)
- *   {topic}        → processed message (e.g. trackStatus, driverTiming:44)
- */
+F1Unleashed.colors = { team: {}, defaultCar: '#888888' };
 
-// Configuration
-const SESSION_CONFIG = window.SESSION_CONFIG || {
-    sessionId: null,
-    sessionType: 'qualifying',
-    apiBase: '/api/v1/livetiming'
-};
+async function loadTeamColors() {
+    try {
+        const response = await fetch('/api/v1/team-colors');
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data && typeof data === 'object') {
+            F1Unleashed.colors.team = data.byCarNumber || {};
+            F1Unleashed.colors.defaultCar = data.default || '#888888';
+        }
+    } catch (e) {
+        F1Unleashed.log.warn('Failed to load team colors:', e);
+    }
+}
 
-const API_BASE = '/api/v1/livetiming';
+F1Unleashed.colors.loadTeamColors = loadTeamColors;
 
-// Team colors for drivers (2026 season)
-const TEAM_COLORS = {
-    '1': '#ff8000', '81': '#ff8000',       // McLaren
-    '3': '#1e3d7b', '6': '#1e3d7b',        // Red Bull
-    '16': '#e8002d', '44': '#e8002d',      // Ferrari
-    '12': '#00d4be', '63': '#00d4be',      // Mercedes
-    '14': '#1a7a5a', '18': '#1a7a5a',      // Aston Martin
-    '10': '#00a1e8', '43': '#00a1e8',      // Alpine
-    '23': '#0f4c91', '55': '#0f4c91',      // Williams
-    '30': '#2d826d', '41': '#2d826d',      // Racing Bulls
-    '31': '#ffffff', '87': '#ffffff',      // Haas
-    '5': '#990000', '27': '#990000',       // Audi
-    '11': '#6e6e70', '77': '#6e6e70',      // Cadillac
-};
-const DEFAULT_CAR_COLOR = '#888888';
-
-// =============================================================================
-// Message Bus
-// =============================================================================
-
-const messageBus = {
+F1Unleashed.messageBus = {
     listeners: {},
 
-    // Clock state
     clockTime: null,
     startTime: null,
     endTime: null,
+    duration: 0,
     gmtOffset: null,
 
-    // Playback state
     isPlaying: false,
-    finished: false,   // server: feed's terminal SessionStatus=Ends reached
+    finished: false,
     speed: 1,
 
-    // Streaming state
     streamComplete: false,
     isLive: false,
 
-    // Restore gate. Between state:reset and state:restore-done every discrete
-    // renderer BUFFERS instead of painting per message; at restore-done they all
-    // paint once, so a seek looks instantaneous (no RCM/radio dribble) and no tile
-    // prunes/renders against half-arrived history. Continuous animation loops
-    // (clocks, live-telemetry, car markers, rain) ignore this — they draw per frame.
     restoring: false,
-    _pendingRenders: null,   // Map(id -> renderFn); lazily created
+    _pendingRenders: null,
     _renderRaf: null,
 
-    // WebSocket
     _ws: null,
 
-    // ==========================================================================
-    // Event Bus
-    // ==========================================================================
-
-    // Prefix listeners: "driverTiming:" matches "driverTiming:44"
     _prefixListeners: [],
+
+    _debugStats: F1Unleashed.log.enabled('debug'),
+    _statsWindow: null,
+    _pendingSeek: null,
+
+    _stats() {
+        const now = performance.now();
+        let stats = this._statsWindow;
+        if (stats && now - stats.start >= 5000) {
+            this._reportStats(stats, (now - stats.start) / 1000);
+            stats = null;
+        }
+        if (!stats) stats = this._statsWindow = { start: now, topics: new Map(), flushes: 0, slowest: null };
+        return stats;
+    },
+
+    _reportStats(stats, seconds) {
+        const topics = [...stats.topics].map(([name, n]) => `${name}=${n}`).join(', ');
+        F1Unleashed.log.debug(`Messages per topic in ${seconds.toFixed(1)} s: ${topics || 'none'}`);
+        const slowest = stats.slowest ? `, slowest ${stats.slowest.id} ${stats.slowest.ms.toFixed(1)} ms` : '';
+        F1Unleashed.log.debug(`Render flushes in ${seconds.toFixed(1)} s: ${stats.flushes}${slowest}`);
+    },
+
+    _metrics(name, a, b) {
+        const m = F1Unleashed.metrics;
+        if (!m || typeof m[name] !== 'function') return undefined;
+        try { return m[name](a, b); } catch (e) { return undefined; }
+    },
 
     on(topic, callback) {
         if (topic.endsWith(':')) {
-            // Prefix subscription
             this._prefixListeners.push({ prefix: topic, cb: callback });
             return;
         }
@@ -105,52 +92,54 @@ const messageBus = {
     },
 
     emit(topic, data, offset_ms) {
-        // Exact match
+        if (this._debugStats) {
+            const topics = this._stats().topics;
+            const family = topic.split(':')[0];
+            topics.set(family, (topics.get(family) || 0) + 1);
+        }
         if (this.listeners[topic]) {
             this.listeners[topic].forEach(cb => cb(data, offset_ms));
         }
-        // Prefix match (e.g. "driverTiming:" matches "driverTiming:44")
         for (const p of this._prefixListeners) {
             if (topic.startsWith(p.prefix)) {
                 p.cb(topic, data, offset_ms);
             }
         }
-        // Wildcard
         if (this.listeners['*']) {
             this.listeners['*'].forEach(cb => cb(topic, data, offset_ms));
         }
     },
 
-    // Coalesced, restore-aware render scheduler. Every tile routes its full-state
-    // repaint through this instead of painting per message. While `restoring`, the
-    // render is HELD and flushed together on state:restore-done (one paint per id);
-    // otherwise it coalesces into the next animation frame. `id` dedups a tile's
-    // repeated calls down to a single latest render.
     scheduleRender(id, fn) {
         if (!this._pendingRenders) this._pendingRenders = new Map();
         this._pendingRenders.set(id, fn);
-        if (this.restoring) return;                 // held until restore-done
-        if (this._renderRaf != null) return;        // already scheduled this frame
+        if (this.restoring) return;
+        if (this._renderRaf != null) return;
         this._renderRaf = requestAnimationFrame(() => {
             this._renderRaf = null;
             this._flushRenders();
         });
     },
 
-    // Run every buffered render once, then clear. Called on each animation frame
-    // (live) and once when the restore gate lifts (state:restore-done).
     _flushRenders() {
         if (!this._pendingRenders || this._pendingRenders.size === 0) return;
         const fns = this._pendingRenders;
         this._pendingRenders = new Map();
-        for (const fn of fns.values()) {
-            try { fn(); } catch (e) { console.error('scheduled render failed', e); }
+        const flushStarted = this._metrics('flushStart');
+        const stats = this._debugStats ? this._stats() : null;
+        if (stats) stats.flushes += 1;
+        for (const [id, fn] of fns) {
+            const renderStarted = this._metrics('renderStart');
+            const timed = stats ? performance.now() : 0;
+            try { fn(); } catch (e) { F1Unleashed.log.error('scheduled render failed', e); }
+            this._metrics('renderEnd', id, renderStarted);
+            if (stats) {
+                const ms = performance.now() - timed;
+                if (!stats.slowest || ms > stats.slowest.ms) stats.slowest = { id, ms };
+            }
         }
+        this._metrics('flushEnd', flushStarted);
     },
-
-    // ==========================================================================
-    // Clock Helpers
-    // ==========================================================================
 
     getLocalTime() {
         if (!this.clockTime) return null;
@@ -172,14 +161,14 @@ const messageBus = {
         return Math.max(0, (this.clockTime.getTime() - this.startTime.getTime()) / 1000);
     },
 
+    applyDuration(duration) {
+        if (typeof duration === 'number' && duration > 0) this.duration = duration;
+    },
+
     getDuration() {
         if (!this.startTime || !this.endTime) return 0;
         return (this.endTime.getTime() - this.startTime.getTime()) / 1000;
     },
-
-    // ==========================================================================
-    // WebSocket Connection
-    // ==========================================================================
 
     async connect(sessionName) {
         this.emit('session:loading', { sessionName });
@@ -198,23 +187,25 @@ const messageBus = {
         this._ws = ws;
         this._sessionName = sessionName;
 
-        ws.onopen = () => { this._reconnectAttempts = 0; };
+        ws.onopen = () => {
+            this._reconnectAttempts = 0;
+            this._metrics('connectionOpened');
+            F1Unleashed.log.verbose('WebSocket open');
+        };
 
-        ws.onmessage = (event) => {
+        const handleMessage = (event) => {
             let msg;
             try {
-                msg = JSON.parse(event.data);   // don't let one malformed frame kill the socket (L11)
+                msg = JSON.parse(event.data);
             } catch (e) {
-                console.warn('Dropping malformed WS message', e);
+                F1Unleashed.log.warn('Dropping malformed WS message', e);
+                F1Unleashed.log.debug(`Malformed WS message: ${typeof event.data} of length ${String(event.data).length}`);
                 return;
             }
             const topic = msg.topic;
             const data = msg.data;
 
             if (topic === 'state:full') {
-                // Session metadata from server. isLive is authoritative
-                // (server decides live vs replay); the header uses it to
-                // swap the speed control for a LIVE button.
                 this.isLive = !!data.isLive;
                 if (data.startTime) {
                     this.startTime = new Date(data.startTime);
@@ -222,6 +213,8 @@ const messageBus = {
                 if (data.endTime) {
                     this.endTime = new Date(data.endTime);
                 }
+                this.applyDuration(data.duration);
+                F1Unleashed.log.verbose('Session loaded');
 
                 this.emit('session:loaded', {
                     sessionType: data.sessionType,
@@ -230,21 +223,20 @@ const messageBus = {
                     duration: data.duration,
                     cacheBytes: data.cacheBytes || 0,
                     events: data.events || [],
+                    year: data.year,
+                    cacheKey: data.cacheKey,
                 });
 
-                // Initialize scrubber
                 if (this.startTime && this.endTime) {
                     this.emit('stream:progress', {
                         duration: this.getDuration(),
                     });
                 }
 
-                // Emit pre-computed events for scrubber
                 if (data.events && data.events.length > 0) {
                     this.emit('session:events', data.events);
                 }
 
-                // Set initial playback state
                 this.isPlaying = data.isPlaying || false;
                 this.speed = data.speed || 1;
                 this.finished = !!data.finished;
@@ -254,7 +246,6 @@ const messageBus = {
                     finished: this.finished,
                 });
 
-                // Set initial clock position
                 if (data.offset !== undefined && this.startTime) {
                     const displayTime = new Date(this.startTime.getTime() + data.offset * 1000);
                     this.clockTime = displayTime;
@@ -267,29 +258,28 @@ const messageBus = {
                 }
 
             } else if (topic === 'state:restore') {
-                // Full state restore: array of {topic, data, offset_ms}
-                this.restoring = true;   // gate: tiles buffer until state:restore-done
+                this.restoring = true;
+                F1Unleashed.log.verbose(`Restore start at ${msg.offset_ms} ms`);
+                F1Unleashed.log.debug(`Restore carries ${data.length} messages`);
                 this.emit('state:reset', {});
                 for (const m of data) {
                     this.emit(m.topic, m.data, m.offset_ms);
                 }
-                // Advance the display clock to the seek target BEFORE emitting
-                // seek-complete, so consumers (audio's placeAudioAtClock, tiles)
-                // align to the NEW position — `state:clock` arrives a beat later,
-                // so without this they'd align to the stale pre-seek clock. (Fix B)
                 if (this.startTime && msg.offset_ms != null) {
                     this.clockTime = new Date(this.startTime.getTime() + msg.offset_ms);
                 }
                 this.emit('state:seek-complete', {
                     offset_ms: msg.offset_ms,
                 });
+                if (this._pendingSeek) {
+                    const { offset, started } = this._pendingSeek;
+                    this._pendingSeek = null;
+                    F1Unleashed.log.verbose(`Seek complete: offset ${offset} s, ${Math.round(performance.now() - started)} ms`);
+                }
 
             } else if (topic === 'state:clock') {
-                // Backstop: if state:restore-done never arrived (older server / a
-                // dropped extras stream), lift the gate here so tiles never stay
-                // stuck unpainted — state:clock always follows a restore.
                 if (this.restoring) { this.restoring = false; this._flushRenders(); }
-                // Clock update from server
+                this.applyDuration(data.duration);
                 if (this.startTime) {
                     const displayTime = new Date(this.startTime.getTime() + data.offset * 1000);
                     this.clockTime = displayTime;
@@ -316,22 +306,17 @@ const messageBus = {
                 if (data.complete) {
                     this.streamComplete = true;
                 }
+                this.applyDuration(data.duration);
                 this.emit('stream:progress', {
                     buffered: data.buffered,
                     duration: data.duration,
                 });
 
             } else if (topic === 'state:events') {
-                // Full scrubber-events list, re-broadcast by the server once the
-                // transient DB finishes building (replay streams immediately, so
-                // the connect-time events list was partial). Re-render markers.
                 this.emit('session:events', data || []);
 
             } else if (topic === 'state:restore-done') {
-                // Terminal marker: all restore extras (RCM/radio/driverLaps/…
-                // histories) have arrived. Emit to tiles FIRST while still gated,
-                // so any render/prune they schedule is captured, THEN lift the gate
-                // and paint everything in one flush → an instantaneous-looking seek.
+                F1Unleashed.log.verbose('Restore end');
                 this.emit('state:restore-done', data);
                 this.restoring = false;
                 this._flushRenders();
@@ -339,25 +324,35 @@ const messageBus = {
             } else if (topic === 'error') {
                 this.emit('error', data);
 
+            } else if (topic === 'batch') {
+                for (const m of data) {
+                    this.emit(m.topic, m.data, m.offset_ms);
+                }
+
             } else {
-                // All processed messages: trackStatus, driverTiming:44, position, etc.
                 this.emit(topic, data, msg.offset_ms);
             }
         };
 
+        ws.onmessage = (event) => {
+            const started = this._metrics('messageStart', event);
+            try {
+                handleMessage(event);
+            } finally {
+                this._metrics('messageEnd', started);
+            }
+        };
+
         ws.onclose = () => {
-            console.log('WebSocket closed');
+            F1Unleashed.log.info('WebSocket closed');
             if (this._ws === ws) this._ws = null;
-            // Auto-reconnect after an unexpected drop (server/capture restart).
-            // Reconnecting re-pulls state:full → session:loaded, refreshing the
-            // audio segment map so a mid-capture restart doesn't strand a stale
-            // single-segment map on a still-open client (hwu52Zqy). reset() opts
-            // out via _intentionalClose.
             if (this._intentionalClose) { this._intentionalClose = false; return; }
             if (this._reconnectTimer) return;
             const n = this._reconnectAttempts || 0;
-            const delay = Math.min(1000 * Math.pow(2, n), 8000);   // 1,2,4,8,8… s
+            const delay = Math.min(1000 * Math.pow(2, n), 8000);
             this._reconnectAttempts = n + 1;
+            this._metrics('connectionClosed');
+            F1Unleashed.log.verbose(`WebSocket reconnecting in ${delay} ms (attempt ${n + 1})`);
             this.emit('session:reconnecting', { attempt: n + 1 });
             this._reconnectTimer = setTimeout(() => {
                 this._reconnectTimer = null;
@@ -366,18 +361,16 @@ const messageBus = {
         };
 
         ws.onerror = (error) => {
-            console.error('WebSocket error:', error);
+            F1Unleashed.log.error('WebSocket error:', error);
         };
     },
 
-    // Send command to server
     send(cmd) {
         if (this._ws && this._ws.readyState === WebSocket.OPEN) {
             this._ws.send(JSON.stringify(cmd));
         }
     },
 
-    // Clear all state
     reset() {
         this._intentionalClose = true;
         if (this._reconnectTimer) { clearTimeout(this._reconnectTimer); this._reconnectTimer = null; }
@@ -393,114 +386,81 @@ const messageBus = {
     },
 };
 
-// =============================================================================
-// Convenience Functions
-// =============================================================================
-
 function togglePlayPause() {
-    messageBus.send({ cmd: messageBus.isPlaying ? 'pause' : 'play' });
-    // Space re-syncs audio to the new data state — header.js exposes
-    // this helper so audio.playState resets to 'sync' (audio follows
-    // data again).
-    if (typeof window.resetAudioToSync === 'function') {
-        window.resetAudioToSync();
+    F1Unleashed.messageBus.send({ cmd: F1Unleashed.messageBus.isPlaying ? 'pause' : 'play' });
+    if (typeof F1Unleashed.audio.resetAudioToSync === 'function') {
+        F1Unleashed.audio.resetAudioToSync();
     }
 }
 
-// The seek primitive (B05). Repositions the DATA stream via the server; the
-// AUDIO follows atomically — header.js places it at the resulting data clock
-// (delay folded in) on state:seek-complete. Emits seek:start now; header.js
-// emits seek:finished / seek:failed (target has no audio) once audio lands.
 function seekToOffset(offset) {
-    messageBus.emit('seek:start', { offset });
-    messageBus.send({ cmd: 'seek', offset: offset });
+    if (F1Unleashed.log.enabled('verbose')) {
+        F1Unleashed.messageBus._pendingSeek = { offset, started: performance.now() };
+    }
+    F1Unleashed.messageBus._metrics('seekStart');
+    F1Unleashed.messageBus.emit('seek:start', { offset });
+    F1Unleashed.messageBus.send({ cmd: 'seek', offset: offset });
 }
 
 function seekLive() {
-    messageBus.send({ cmd: 'seek_live' });
+    seekToOffset(F1Unleashed.messageBus.duration || 0);
 }
 
-// =============================================================================
-// Keyboard Shortcuts
-// =============================================================================
+F1Unleashed.playback.togglePlayPause = togglePlayPause;
+F1Unleashed.playback.seekToOffset = seekToOffset;
+F1Unleashed.playback.seekLive = seekLive;
 
 document.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
-    // Space: toggle BOTH streams together, aligned to the data state.
-    // After space, audio.playState is reset to 'sync' (audio follows
-    // the new data state). See header.js togglePlayPause + audio block.
     if (e.key === ' ') {
         e.preventDefault();
         togglePlayPause();
-    // Enter: jump to the SYNC TO marker (previous sync event shown on the
-    // button) and resume playback (if paused).
     } else if (e.key === 'Enter') {
         e.preventDefault();
         const btn = document.getElementById('syncBtn');
         if (btn && btn._syncOffset != null) {
             seekToOffset(btn._syncOffset);
-            messageBus.send({ cmd: 'play' });
+            F1Unleashed.messageBus.send({ cmd: 'play' });
         }
-    // Arrow keys: ±10 s skip. Works whether playing OR paused — a paused
-    // seek just repositions the playhead. The seek moves data AND audio
-    // together (audio follows on state:seek-complete). (B05)
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
-        const delta = e.key === 'ArrowLeft' ? -10 : 10;
-        seekToOffset(Math.max(0, messageBus.getCurrentOffset() + delta));
-    // + / = : nudge forward 0.5 s (manual sync fine-tune). Modifier-free only,
-    // so Cmd/Ctrl + still zooms the browser.
+        const step = e.shiftKey ? 60 : 10;
+        const delta = e.key === 'ArrowLeft' ? -step : step;
+        seekToOffset(Math.max(0, F1Unleashed.messageBus.getCurrentOffset() + delta));
     } else if ((e.key === '+' || e.key === '=') && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
-        seekToOffset(messageBus.getCurrentOffset() + 0.5);
-    // - : pause 0.1 s then resume — nudges the stream 0.1 s later vs real time
-    // (fine-tune). Modifier-free only, so Cmd/Ctrl - still zooms out.
+        seekToOffset(F1Unleashed.messageBus.getCurrentOffset() + 1);
     } else if (e.key === '-' && !e.metaKey && !e.ctrlKey) {
         e.preventDefault();
-        messageBus.send({ cmd: 'pause' });
-        setTimeout(() => messageBus.send({ cmd: 'play' }), 100);
-    // M: mute toggle (handy without reaching for the mute button). Bare-key only
-    // — Cmd/Ctrl/Alt + M are ALL excluded, so OS/browser shortcuts (Cmd+M
-    // minimise, Ctrl+M, Alt+M menu access) aren't hijacked. (JoyTQs7j)
+        F1Unleashed.messageBus.send({ cmd: 'pause' });
+        setTimeout(() => F1Unleashed.messageBus.send({ cmd: 'play' }), 100);
     } else if ((e.key === 'm' || e.key === 'M') && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
-        if (typeof window.toggleMute === 'function') window.toggleMute();
+        if (typeof F1Unleashed.audio.toggleMute === 'function') F1Unleashed.audio.toggleMute();
     }
 });
 
-// =============================================================================
-// Auto-initialization
-// =============================================================================
-
 document.addEventListener('DOMContentLoaded', async () => {
-    if (window.CircuitUtils) {
-        await window.CircuitUtils.loadCircuits();
-    }
+    await loadTeamColors();
 
     const params = new URLSearchParams(window.location.search);
-    const sessionName = params.get('session');
     const mode = params.get('mode');
 
-    const targetSession = sessionName || SESSION_CONFIG.sessionId;
+    const targetSession = F1Unleashed.config.sessionId;
 
     if (targetSession) {
         try {
             let _autoplayed = false;
-            messageBus.on('session:loaded', () => {
-                // Auto-play ONCE on the initial load (setTimeout lets state:restore
-                // arrive first). session:loaded ALSO fires on WS auto-reconnect —
-                // don't force-resume there, or a reconnect overrides a user's pause;
-                // the server's state:full already restored the correct isPlaying. (7ytMMmbG)
+            F1Unleashed.messageBus.on('session:loaded', () => {
                 if (_autoplayed) return;
                 _autoplayed = true;
-                setTimeout(() => messageBus.send({ cmd: 'play' }), 100);
+                setTimeout(() => F1Unleashed.messageBus.send({ cmd: 'play' }), 100);
             });
-            await messageBus.connect(targetSession);
+            await F1Unleashed.messageBus.connect(targetSession);
         } catch (error) {
-            // Error already handled
         }
     } else {
-        messageBus.emit('error', { message: 'No session specified. Use ?session=SESSION_NAME' });
+        F1Unleashed.messageBus.emit('error', { message: 'No session specified. Use ?year=YEAR&event=EVENT&session=SESSION' });
     }
 });

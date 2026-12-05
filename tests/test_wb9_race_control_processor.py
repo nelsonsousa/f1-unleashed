@@ -1,9 +1,4 @@
-"""WB-9 batch 2 — RaceControlProcessor: turns raw RaceControlMessages into
-per-message `raceControlMessage` rows (server-computed colour) plus the
-running `yellowFlag` sector-set topic, de-duplicating already-seen entries
-by index/position so a re-sent accumulating snapshot doesn't reprocess
-history (see module docstring).
-"""
+"""Wb9 race control processor."""
 import unittest
 from datetime import datetime, timezone
 
@@ -22,6 +17,12 @@ class RaceControlProcessorTests(unittest.TestCase):
         bus.on("yellowFlag", lambda d, ct: yellow.append(d))
         return bus, messages, yellow
 
+    def _make_with_straight_mode(self):
+        bus, messages, yellow = self._make()
+        straight_mode = []
+        bus.on("straightMode", lambda d, ct: straight_mode.append(d))
+        return bus, messages, yellow, straight_mode
+
     def _ct(self, sec=0):
         return datetime(2026, 7, 18, 10, 0, sec, tzinfo=timezone.utc)
 
@@ -36,7 +37,7 @@ class RaceControlProcessorTests(unittest.TestCase):
             ("CHEQUERED", "chequered"),
             ("BLUE", "blue"),
             ("BLACK AND WHITE", "blackAndWhite"),
-            ("PURPLE", "purple"),  # unmapped -> lowercased passthrough
+            ("PURPLE", "purple"),
         ]
         for i, (flag, expected_colour) in enumerate(cases):
             bus.emit("RaceControlMessages", {"Messages": {
@@ -116,8 +117,6 @@ class RaceControlProcessorTests(unittest.TestCase):
         self.assertEqual(yellow[-1], [])
 
     def test_track_scope_flag_does_not_emit_yellow_flag_topic(self):
-        # Only SECTOR scope (and TRACK clear) touch yellowFlag; a non-clear
-        # TRACK-scope flag (e.g. red) must not emit a yellowFlag update.
         bus, _, yellow = self._make()
         bus.emit("RaceControlMessages", {"Messages": {
             "0": {"Category": "Flag", "Flag": "RED", "Scope": "Track",
@@ -135,7 +134,6 @@ class RaceControlProcessorTests(unittest.TestCase):
         self.assertEqual(messages[0]["message"], "FIRST")
         self.assertEqual(messages[1]["message"], "SECOND")
 
-        # Re-sending the same accumulated snapshot must not reprocess.
         bus.emit("RaceControlMessages", {"Messages": {
             "0": {"Category": "Other", "Message": "FIRST"},
             "1": {"Category": "Other", "Message": "SECOND"},
@@ -145,11 +143,9 @@ class RaceControlProcessorTests(unittest.TestCase):
     def test_list_messages_dedup_by_position(self):
         bus, messages, _ = self._make()
         bus.emit("RaceControlMessages", {"Messages": ["FIRST", {"Category": "Other", "Message": "SECOND"}]}, self._ct())
-        # First entry is a string, not a dict -> ignored; second is processed.
         self.assertEqual(len(messages), 1)
         self.assertEqual(messages[0]["message"], "SECOND")
 
-        # Re-emitting the same list (same length/positions) reprocesses nothing new.
         bus.emit("RaceControlMessages", {"Messages": ["FIRST", {"Category": "Other", "Message": "SECOND"}]}, self._ct())
         self.assertEqual(len(messages), 1)
 
@@ -170,6 +166,64 @@ class RaceControlProcessorTests(unittest.TestCase):
         bus, messages, _ = self._make()
         bus.emit("RaceControlMessages", {"Messages": "oops"}, self._ct())
         self.assertEqual(messages, [])
+
+    def test_grip_condition_emits_single_straight_mode_topic(self):
+        bus, _, _, straight_mode = self._make_with_straight_mode()
+
+        sequence = [
+            "LOW GRIP DELTA ACTIVE",
+            "LOW GRIP CONDITIONS",
+            "NORMAL GRIP CONDITIONS",
+            "NORMAL GRIP DELTA ACTIVE",
+            "LOW GRIP CONDITIONS",
+        ]
+        for i, message in enumerate(sequence):
+            bus.emit("RaceControlMessages", {"Messages": {
+                str(i): {"Category": "Other", "Message": message},
+            }}, self._ct())
+
+        self.assertEqual(straight_mode, [
+            {"grip": "low"},
+            {"grip": "normal"},
+            {"grip": "low"},
+        ])
+
+    def test_grip_condition_dedup_skips_repeated_state(self):
+        bus, _, _, straight_mode = self._make_with_straight_mode()
+
+        bus.emit("RaceControlMessages", {"Messages": {
+            "0": {"Category": "Other", "Message": "LOW GRIP CONDITIONS"},
+        }}, self._ct())
+        bus.emit("RaceControlMessages", {"Messages": {
+            "1": {"Category": "Other", "Message": "LOW GRIP CONDITIONS"},
+        }}, self._ct())
+
+        self.assertEqual(straight_mode, [{"grip": "low"}])
+
+    def test_overtake_mode_unaffected_by_grip_topic_consolidation(self):
+        bus, _, _, straight_mode = self._make_with_straight_mode()
+        overtake = []
+        bus.on("overtakeMode", lambda d, ct: overtake.append(d))
+
+        bus.emit("RaceControlMessages", {"Messages": {
+            "0": {"Category": "Other", "Message": "OVERTAKE ENABLED"},
+        }}, self._ct())
+
+        self.assertEqual(overtake, ["enabled"])
+
+    def test_overtake_mode_emits_bare_string_value_and_dedups(self):
+        bus, _, _ = self._make()
+        overtake = []
+        bus.on("overtakeMode", lambda d, ct: overtake.append(d))
+
+        for i, message in enumerate(["OVERTAKE ENABLED", "OVERTAKE ENABLED", "OVERTAKE DISABLED"]):
+            bus.emit("RaceControlMessages", {"Messages": {
+                str(i): {"Category": "Other", "Message": message},
+            }}, self._ct())
+
+        self.assertEqual(overtake, ["enabled", "disabled"])
+        for value in overtake:
+            self.assertIsInstance(value, str)
 
 
 if __name__ == "__main__":

@@ -1,32 +1,24 @@
-"""User settings store (card 27) — replaces .env.
+"""Settings."""
 
-All runtime configuration lives in a single JSON file under the OS-appropriate
-data dir (the same location used for the cache), loaded once with defaults
-applied. The settings dialog reads/writes it via /api/v1/settings. `.env` and
-python-dotenv are no longer used — defaults cover every value out of the box.
-
-The data-home location (where settings.json + the default cache live) is fixed
-per-OS; the `cacheDir` setting can redirect the livetiming cache / tmp / analysis
-elsewhere without moving settings.json.
-"""
-
+import hashlib
 import json
 import logging
 import os
+import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-# Gitignored per-checkout instance overrides (run two servers side by side).
-# KEY=VALUE lines; defaults = the current single-instance values. An actual
-# environment variable of the same name always wins over the file.
 _INSTANCE_FILE = Path(__file__).resolve().parent.parent / "instance.env"
 
 
 def _parse_instance_file(text: str, key: str) -> Optional[str]:
-    """Return the value for KEY in an instance.env-style body, or None."""
+    """Parse instance file."""
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -38,7 +30,7 @@ def _parse_instance_file(text: str, key: str) -> Optional[str]:
 
 
 def _instance_override(key: str) -> Optional[str]:
-    """Instance override for KEY: real env var first, else the instance.env file."""
+    """Instance override."""
     env = os.environ.get(key)
     if env:
         return env
@@ -49,7 +41,7 @@ def _instance_override(key: str) -> Optional[str]:
 
 
 def instance_port(default: int = 1950) -> int:
-    """Port this instance serves on (PORT override, else default)."""
+    """Instance port."""
     val = _instance_override("PORT")
     try:
         return int(val) if val else default
@@ -57,13 +49,81 @@ def instance_port(default: int = 1950) -> int:
         return default
 
 
-def _os_data_home() -> Path:
-    """OS-appropriate data dir (matches the pre-card-27 DATA_DIR default).
+ALLOWED_HOSTS_ENV = "F1UNLEASHED_ALLOWED_HOSTS"
+DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset({"localhost", "127.0.0.1"})
 
-    An F1_DATA_HOME instance override (env or instance.env) redirects the WHOLE
-    data home — settings.json, cache, tmp, analysis, telemetry — so a second
-    instance can run without sharing any data with the first."""
-    override = _instance_override("F1_DATA_HOME")
+_HOST_NAME_RE = re.compile(r"^[a-z0-9_-]+(\.[a-z0-9_-]+)*$")
+_HOST_IPV6_RE = re.compile(r"^\[[0-9a-f:.]+\]$")
+_PORT_RE = re.compile(r"^[0-9]{1,5}$")
+
+
+def normalise_host(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    value = value.strip().lower()
+    if not value:
+        return None
+    if value.startswith("["):
+        end = value.find("]")
+        if end == -1:
+            return None
+        host, rest = value[:end + 1], value[end + 1:]
+        if rest and not (rest.startswith(":") and _PORT_RE.match(rest[1:])):
+            return None
+        return host if _HOST_IPV6_RE.match(host) else None
+    count = value.count(":")
+    if count > 1:
+        return None
+    host = value
+    if count == 1:
+        host, _, port = value.partition(":")
+        if not _PORT_RE.match(port):
+            return None
+    return host if _HOST_NAME_RE.match(host) else None
+
+
+def parse_allowed_hosts(raw: Optional[str]) -> frozenset[str]:
+    hosts = set(DEFAULT_ALLOWED_HOSTS)
+    for entry in (raw or "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        host = normalise_host(entry)
+        if host is None:
+            logger.warning("ignoring invalid %s entry: %r", ALLOWED_HOSTS_ENV, entry)
+        else:
+            hosts.add(host)
+    return frozenset(hosts)
+
+
+def load_allowed_hosts() -> frozenset[str]:
+    return parse_allowed_hosts(_instance_override(ALLOWED_HOSTS_ENV))
+
+
+ALLOWED_HOSTS: frozenset[str] = load_allowed_hosts()
+
+
+def host_allowed(value: Optional[str]) -> bool:
+    host = normalise_host(value)
+    return host is not None and host in ALLOWED_HOSTS
+
+
+def origin_allowed(origin: Optional[str]) -> bool:
+    if origin is None:
+        return False
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme not in ("http", "https"):
+        return False
+    if parts.path or parts.query or parts.fragment or "@" in parts.netloc:
+        return False
+    return host_allowed(parts.netloc)
+
+
+def _os_data_home() -> Path:
+    override = _instance_override("F1UNLEASHED_DATA_HOME")
     if override:
         return Path(override).expanduser()
     if sys.platform == "win32":
@@ -76,44 +136,61 @@ def _os_data_home() -> Path:
     return Path(base) / "f1unleashed"
 
 
+def _log_home() -> Path:
+    override = _instance_override("F1UNLEASHED_LOG_HOME")
+    if override:
+        return Path(override).expanduser()
+    return DATA_HOME / "log"
+
+
+_TMP_SHM_DIR = Path("/dev/shm")
+_TMP_SHM_MIN_FREE = 1 << 30
+
+
+def _shm_usable() -> bool:
+    try:
+        return (_TMP_SHM_DIR.is_dir()
+                and os.access(_TMP_SHM_DIR, os.W_OK | os.X_OK)
+                and shutil.disk_usage(_TMP_SHM_DIR).free >= _TMP_SHM_MIN_FREE)
+    except OSError:
+        return False
+
+
+def _tmp_base() -> Path:
+    if any(os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP")):
+        return Path(tempfile.gettempdir())
+    if _shm_usable():
+        return _TMP_SHM_DIR
+    return Path(tempfile.gettempdir())
+
+
+def _tmp_home() -> Path:
+    tag = hashlib.sha1(str(DATA_HOME.resolve()).encode("utf-8")).hexdigest()[:8]
+    return _tmp_base() / f"f1unleashed-{tag}"
+
+
 DATA_HOME = _os_data_home()
 SETTINGS_FILE = DATA_HOME / "settings.json"
+LOG_HOME = _log_home()
+TMP_HOME = _tmp_home()
+os.environ.setdefault("SQLITE_TMPDIR", str(TMP_HOME))
 
-SESSION_TYPES = ["practice", "qualifying", "race"]
+_DEFAULTS_FILE = Path(__file__).resolve().parent / "defaults.json"
 
 
-def _per_type(default: bool) -> dict:
-    return {t: default for t in SESSION_TYPES}
+def _load_defaults() -> dict:
+    try:
+        with open(_DEFAULTS_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(
+            f"Could not load default settings from {_DEFAULTS_FILE}: {e}. "
+            "This file ships with the app and must be present and valid JSON; "
+            "the app cannot start without it."
+        ) from e
 
 
-# Every setting + its default. Nested groups mirror the dialog's sections.
-DEFAULTS: dict[str, Any] = {
-    "debug": False,                       # keep transient/ephemeral artefacts
-    "telemetry": False,                   # opt-in diagnostic telemetry sink (audio-pause hunt)
-    "cacheDir": "",                       # "" → OS default data home
-    "rainbowAiApiKey": "",                # weather-radar overlay
-    # Per-session-type capture toggles (practice / qualifying / race).
-    "audio": _per_type(True),             # download + play commentary
-    "teamRadio": _per_type(True),         # download team radio clips
-    "keepFiles": _per_type(True),         # keep downloaded files after the session
-    "teamRadioAutoplay": False,           # auto-play radio (else play on demand)
-    "ntfy": {
-        "webhookUrl": "",                 # ntfy / Discord / Slack / generic
-        "sessionLive": True,              # notify when a session goes live
-        "preSession": True,               # notify before a session
-        "preSessionLeadMinutes": 60,      # how early
-        "tokenExpiry": True,              # F1 token-expiry warnings
-        "repeat": False,                  # repeat notifications
-    },
-    "alerts": {
-        "favouriteDrivers": [],           # TLAs or car numbers
-        "favouriteTeams": [],             # team names
-    },
-    "auth": {
-        "expiryWarningHours": 24.0,
-        "expiryCheckIntervalSeconds": 3600,
-    },
-}
+DEFAULTS: dict[str, Any] = _load_defaults()
 
 _cache: Optional[dict] = None
 
@@ -130,7 +207,7 @@ def _deep_merge(base: dict, override: Any) -> dict:
 
 
 def load() -> dict:
-    """Settings (defaults merged with the on-disk file). Cached."""
+    """Load."""
     global _cache
     if _cache is not None:
         return _cache
@@ -144,8 +221,16 @@ def load() -> dict:
     return _cache
 
 
+def valid_access_key(key: str) -> bool:
+    return key.isascii() and key.isprintable() and " " not in key
+
+
+def fed_by_ds() -> bool:
+    return bool(get("ds.url", ""))
+
+
 def get(path: str, default: Any = None) -> Any:
-    """Dotted-path getter, e.g. get('ntfy.webhookUrl')."""
+    """Get."""
     cur: Any = load()
     for part in path.split("."):
         if isinstance(cur, dict) and part in cur:
@@ -156,12 +241,6 @@ def get(path: str, default: Any = None) -> Any:
 
 
 def save(updates: dict) -> dict:
-    """Deep-merge `updates` into the current settings, persist, return the lot.
-
-    A write failure (disk full / permissions) propagates as OSError — the router
-    maps it to a 500 — rather than being swallowed into a false 200. The in-memory
-    cache is updated only after a successful persist, so a failed save never leaves
-    a phantom value that reverts on restart."""
     global _cache
     merged = _deep_merge(load(), updates or {})
     DATA_HOME.mkdir(parents=True, exist_ok=True)

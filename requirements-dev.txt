@@ -6,3 +6,8 @@
 pytest==8.4.1
 pytest-cov==6.2.1
 diff-cover==10.4.1
+# Linting and type checking (pinned; run via the commands in .claude/project-commands.json)
+ruff==0.16.10
+mypy==2.4.0
+# Lets the compiled projection kernel tests build their own library instead of skipping
+ziglang==0.17.1

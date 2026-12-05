@@ -1,7 +1,3 @@
-"""WB-9 batch 1 — TyreProcessor: current tyre + past-stint history per driver
-from TimingAppData.Stints. Highest stint index = the running (current) tyre;
-lower indices are finalised past stints.
-"""
 import unittest
 from datetime import datetime, timezone
 
@@ -58,8 +54,6 @@ class TyreProcessorTests(unittest.TestCase):
     def test_stint_with_no_compound_yet_is_not_emitted(self):
         bus, current, history = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
-        # A stint entry that only carries New/TotalLaps (no Compound yet) is
-        # still "changed" (updates internal state) but has nothing real to emit.
         bus.emit("TimingAppData", {"Lines": {"44": {"Stints": {
             "0": {"New": "true"},
         }}}}, ct)

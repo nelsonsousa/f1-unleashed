@@ -1,0 +1,185 @@
+{
+ "windowWrites": {
+  "html_escape": [
+   "escapeHtml"
+  ],
+  "header": [
+   "F1SetSpeed",
+   "f1audioAvailableNow",
+   "f1audioSyncDrift",
+   "f1placeAudio",
+   "handleVolumeChange",
+   "playTeamRadio",
+   "resetAudioToSync",
+   "stopTeamRadio",
+   "syncSeek",
+   "toggleMute"
+  ],
+  "status_footer": [],
+  "player_help": [
+   "openPlayerHelp"
+  ],
+  "settings": [
+   "F1_SETTINGS",
+   "f1IsFavouriteDriver",
+   "f1IsFavouriteTeam",
+   "openSettings"
+  ],
+  "map_status": [
+   "F1MapStatus"
+  ],
+  "track_map": [
+   "F1TrackMap"
+  ],
+  "weather_radar": [],
+  "race_control": [],
+  "standings": [],
+  "telemetry": [
+   "F1Dashboard",
+   "telemetryToggleLap"
+  ],
+  "pit_strategy": [],
+  "home": [
+   "closeSessionPopover",
+   "deleteCachedEvent",
+   "deleteCachedSession",
+   "downloadAllSessions",
+   "downloadSession",
+   "openCacheFolder",
+   "redownloadSession",
+   "refreshCache",
+   "toggleEvent"
+  ]
+ },
+ "busTopics": {
+  "header": [
+   "state:reset",
+   "state:seek-complete",
+   "sessionInfo",
+   "meetingName",
+   "sessionBadge",
+   "raceLaps",
+   "clock",
+   "trackStatus",
+   "session:loaded",
+   "session:audio",
+   "session:events",
+   "stream:progress",
+   "playback:status",
+   "clock:update",
+   "clock:update",
+   "event",
+   "clock:update",
+   "clock:update",
+   "playback:status",
+   "state:reset",
+   "playback:status",
+   "state:seek-complete",
+   "state:reset",
+   "state:reset",
+   "state:restore-done",
+   "teamRadio"
+  ],
+  "status_footer": [
+   "session:loaded",
+   "driverList",
+   "dataHealthAlerts",
+   "state:reset",
+   "heartbeat",
+   "streamLive",
+   "bufferEdges",
+   "playback:status",
+   "status:rates",
+   "*"
+  ],
+  "player_help": [],
+  "map_status": [
+   "trackMapBuild",
+   "trackCalibration",
+   "livePosition:",
+   "state:reset",
+   "playback:status"
+  ],
+  "track_map": [
+   "session:loaded",
+   "trackCircuit",
+   "trackCalibration",
+   "trackMapBuild",
+   "trackGeometry",
+   "trackMetadata",
+   "livePosition:",
+   "driverList",
+   "trackStatus",
+   "yellowFlag",
+   "driverStatus:",
+   "state:reset"
+  ],
+  "weather_radar": [
+   "weatherData",
+   "weatherRadarExtent",
+   "weatherForecast",
+   "weatherTiles",
+   "state:reset"
+  ],
+  "race_control": [
+   "raceControlMessage",
+   "championshipDrivers",
+   "championshipConstructors",
+   "teamRadio",
+   "sessionInfo",
+   "state:reset"
+  ],
+  "standings": [
+   "driverMode:",
+   "driverPenalties:",
+   "driverList",
+   "standings",
+   "qualifyingSegment",
+   "raceLaps",
+   "driverGap:",
+   "driverInt:",
+   "driverPaceColour:",
+   "driverBestLapColour:",
+   "driverSectorColour:",
+   "driverBestSectors:",
+   "driverBestSectorColour:",
+   "driverLaps:",
+   "driverSectors:",
+   "driverMiniSectors:",
+   "currentTyre:",
+   "tyreHistory:",
+   "driverStatus:",
+   "driverLapClassification:",
+   "lapPrediction:",
+   "state:reset"
+  ],
+  "telemetry": [
+   "playback:status",
+   "standings",
+   "dashAutoSelect",
+   "sessionInfo",
+   "raceLaps",
+   "dataHealthAlerts",
+   "state:reset",
+   "driverList",
+   "liveTelemetry:",
+   "livePosition:",
+   "driverStatus:",
+   "qualifyingSegment",
+   "driverLaps:",
+   "driverLapClassification:",
+   "dashInfo:",
+   "telemetryLap:",
+   "telemetryAvailable",
+   "trackMetadata",
+   "yellowFlag",
+   "state:reset",
+   "state:restore-done"
+  ],
+  "pit_strategy": [
+   "pitStopTimeLoss",
+   "sessionInfo",
+   "state:reset"
+  ]
+ }
+}

@@ -1,13 +1,22 @@
-import subprocess
-import sys
+import asyncio
+import logging
 
-from fastapi import APIRouter, Query
+import httpx
+import websockets
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 from typing import Optional
 
+from app.services import gui_login
 from app.services.auth_service import auth_service
 
 router = APIRouter()
+
+logger = logging.getLogger("f1u.auth_router")
+
+_proxy_client = httpx.AsyncClient()
 
 
 class AuthStatusResponse(BaseModel):
@@ -21,36 +30,27 @@ class AuthStatusResponse(BaseModel):
     error: Optional[str] = None
 
 
-class LoginResponse(BaseModel):
-    login_url: str
-    instructions: str
-    status: str
-
-
-class SetTokenRequest(BaseModel):
-    cookie_value: str
-
-
-class SetTokenResponse(BaseModel):
-    success: bool
-    message: Optional[str] = None
-    error: Optional[str] = None
-
-
 class LogoutResponse(BaseModel):
     success: bool
     message: Optional[str] = None
     error: Optional[str] = None
 
 
+class BrowserLoginResponse(BaseModel):
+    success: bool
+    attempt_id: Optional[str] = None
+    novnc_url: Optional[str] = None
+    error: Optional[str] = None
+
+
+class BrowserLoginStatusResponse(BaseModel):
+    status: str
+    is_authenticated: Optional[bool] = None
+    error: Optional[str] = None
+
+
 @router.get("/status", response_model=AuthStatusResponse)
 def get_auth_status():
-    """
-    Check the current F1 authentication status.
-
-    Returns whether the user is logged in with a valid F1 subscription,
-    including token expiration details.
-    """
     status = auth_service.get_status()
     return AuthStatusResponse(
         is_authenticated=status.is_authenticated,
@@ -64,99 +64,153 @@ def get_auth_status():
     )
 
 
-@router.post("/login", response_model=LoginResponse)
-def start_login(
-    open_browser: bool = Query(True, description="Whether to automatically open the browser")
-):
-    """
-    Start the F1 login flow.
-
-    This initiates a browser-based login to formula1.com. The user must have
-    an active F1 TV subscription to access live timing data.
-
-    Returns the login URL and instructions for completing authentication.
-    """
-    result = auth_service.start_login_flow(open_browser=open_browser)
-    return LoginResponse(**result)
-
-
-@router.get("/login-url")
-def get_login_url():
-    """
-    Get the F1 login URL without opening the browser.
-    """
-    return {
-        "login_url": auth_service.get_login_url(),
-        "instructions": "Open this URL to log in to F1. After login, copy the 'login-session' cookie from Developer Tools."
-    }
-
-
-@router.post("/set-token", response_model=SetTokenResponse)
-def set_token(request: SetTokenRequest):
-    """
-    Set the auth token from a login-session cookie value.
-
-    After logging in to formula1.com:
-    1. Open Developer Tools (F12)
-    2. Go to Application > Cookies > account.formula1.com
-    3. Find the 'login-session' cookie
-    4. Copy the entire value and paste it here
-    """
-    result = auth_service.set_token_from_cookie(request.cookie_value)
-    return SetTokenResponse(**result)
-
-
-@router.post("/browser-login")
-def browser_login():
-    """
-    Open a browser window for F1 login.
-
-    Spawns the CLI login script which opens a webview for authentication.
-    The token is automatically captured when the user logs in.
-    """
+@router.post(
+    "/browser-login", response_model=BrowserLoginResponse)
+async def browser_login():
     try:
-        # Spawn the login script as a subprocess (non-blocking)
-        subprocess.Popen(
-            [sys.executable, "-m", "app.cli.login"],
-            start_new_session=True
-        )
-        return {"success": True, "message": "Login window opened"}
+        result = await gui_login.start_attempt()
+    except gui_login.AttemptInProgress as e:
+        logger.warning("browser-login: refused, %s", e)
+        return JSONResponse(
+            status_code=409,
+            content=BrowserLoginResponse(success=False, error=str(e)).model_dump())
     except Exception as e:
-        return {"success": False, "error": str(e)}
+        logger.error("browser-login: failed to start GUI login attempt: %s", e)
+        return BrowserLoginResponse(success=False, error=str(e))
+
+    attempt_id = result["attempt_id"]
+    prefix = result["vnc_path_prefix"]
+    novnc_url = (
+        f"{prefix}/vnc.html"
+        f"?autoconnect=true&resize=scale&path=websockify"
+    )
+    return BrowserLoginResponse(success=True, attempt_id=attempt_id, novnc_url=novnc_url)
 
 
-@router.get("/has-credentials")
-def has_credentials():
-    """Check if F1 credentials are configured in environment."""
-    return {"has_credentials": auth_service.has_credentials()}
+@router.get("/browser-login/{attempt_id}/status", response_model=BrowserLoginStatusResponse)
+def browser_login_status(attempt_id: str):
+    status = gui_login.get_status(attempt_id)
+    if status is None:
+        return BrowserLoginStatusResponse(status="not_found")
+
+    is_authenticated = None
+    if status["status"] == "success":
+        is_authenticated = auth_service.is_authenticated()
+
+    return BrowserLoginStatusResponse(
+        status=status["status"],
+        is_authenticated=is_authenticated,
+        error=status["error"],
+    )
 
 
-@router.post("/logout", response_model=LogoutResponse)
+@router.delete("/browser-login/{attempt_id}")
+async def cancel_browser_login(attempt_id: str):
+    cancelled = await gui_login.cancel_attempt(attempt_id)
+    if not cancelled:
+        raise HTTPException(status_code=404, detail="Unknown login attempt")
+    return {"success": True}
+
+
+@router.delete("/browser-login")
+async def cancel_live_browser_login():
+    if not await gui_login.cancel_live_attempt():
+        raise HTTPException(status_code=404, detail="No open login window to close")
+    return {"success": True}
+
+
+@router.websocket("/vnc/{attempt_id}/websockify")
+async def vnc_websocket_proxy(websocket: WebSocket, attempt_id: str):
+    port = gui_login.get_ws_port(attempt_id)
+    if port is None:
+        await websocket.close(code=4004)
+        return
+    claim = gui_login.claim_viewer(attempt_id)
+    if claim is None:
+        await websocket.close(code=4009)
+        return
+    try:
+        await _proxy_vnc_session(websocket, attempt_id, *claim)
+    finally:
+        gui_login.release_viewer(attempt_id)
+
+
+async def _proxy_vnc_session(websocket: WebSocket, attempt_id: str, port: int, token: str):
+    requested = websocket.headers.get("sec-websocket-protocol", "")
+    subprotocol = "binary" if "binary" in requested else None
+    await websocket.accept(subprotocol=subprotocol)
+
+    uri = f"ws://127.0.0.1:{port}/websockify?token={token}"
+    try:
+        async with websockets.connect(uri, subprotocols=["binary"]) as upstream:
+
+            async def client_to_upstream():
+                try:
+                    while True:
+                        message = await websocket.receive()
+                        if message["type"] == "websocket.disconnect":
+                            break
+                        data = message.get("bytes")
+                        if data is not None:
+                            await upstream.send(data)
+                        else:
+                            text = message.get("text")
+                            if text is not None:
+                                await upstream.send(text)
+                except WebSocketDisconnect:
+                    pass
+                finally:
+                    await upstream.close()
+
+            async def upstream_to_client():
+                try:
+                    async for message in upstream:
+                        if isinstance(message, (bytes, bytearray)):
+                            await websocket.send_bytes(message)
+                        else:
+                            await websocket.send_text(message)
+                except websockets.exceptions.ConnectionClosed:
+                    pass
+                finally:
+                    try:
+                        await websocket.close()
+                    except RuntimeError:
+                        pass
+
+            await asyncio.gather(client_to_upstream(), upstream_to_client())
+    except OSError as e:
+        logger.warning("vnc proxy: could not connect to local websockify for "
+                        "attempt %s: %s", attempt_id, e)
+        try:
+            await websocket.close(code=1011)
+        except RuntimeError:
+            pass
+
+
+@router.get("/vnc/{attempt_id}/{path:path}")
+async def vnc_http_proxy(attempt_id: str, path: str, request: Request):
+    port = gui_login.get_ws_port(attempt_id)
+    if port is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired login attempt")
+
+    url = f"http://127.0.0.1:{port}/{path}"
+    upstream_request = _proxy_client.build_request(
+        "GET", url, params=request.query_params)
+    try:
+        upstream_response = await _proxy_client.send(upstream_request, stream=True)
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"noVNC proxy upstream error: {e}")
+
+    return StreamingResponse(
+        upstream_response.aiter_raw(),
+        status_code=upstream_response.status_code,
+        media_type=upstream_response.headers.get("content-type"),
+        background=BackgroundTask(upstream_response.aclose),
+    )
+
+
+@router.post(
+    "/logout", response_model=LogoutResponse)
 def logout():
-    """
-    Log out from F1 and clear stored credentials.
-    """
     result = auth_service.logout()
     return LogoutResponse(**result)
-
-
-@router.get("/check")
-def quick_auth_check():
-    """
-    Quick check if authenticated (lightweight endpoint for frequent polling).
-    """
-    return {"authenticated": auth_service.is_authenticated()}
-
-
-@router.get("/check-expiry")
-def check_token_expiry():
-    """
-    Check if token is expiring soon and optionally send notification.
-
-    If a webhook is configured in settings (`ntfy.webhookUrl`), sends a
-    notification when the token is expiring within the configured warning
-    window (`auth.expiryWarningHours`, default 24 h).
-
-    Returns expiry status and whether notification was sent.
-    """
-    return auth_service.check_and_notify_expiry()

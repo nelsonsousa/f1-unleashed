@@ -1,13 +1,4 @@
-"""
-Weather Processor — track/air conditions.
-
-Subscribes to: WeatherData
-Emits: weatherData  { airTemp, trackTemp, pressure, humidity, rain,
-                      windSpeed, windDirection }   (persisted)
-
-All fields are sticky F1 deltas — each is updated only when present and carried
-forward otherwise.
-"""
+"""Weather processor."""
 
 from datetime import datetime
 from typing import Any

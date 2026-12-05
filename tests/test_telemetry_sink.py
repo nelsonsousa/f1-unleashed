@@ -1,8 +1,3 @@
-"""Telemetry sink (card VOPkIiAh): opt-in server-side event log + client-timeline
-persistence, into a dedicated subfolder, new files only. Pins: name sanitising,
-disabled = no-op (no disk writes), enabled appends jsonl with a wall-clock ms +
-kind, and client-timeline saves a fresh file with the payload.
-"""
 import json
 import tempfile
 import unittest
@@ -38,7 +33,7 @@ class TelemetrySink(unittest.TestCase):
         r0 = json.loads(lines[0])
         self.assertEqual(r0["kind"], "cap")
         self.assertEqual(r0["driver"], "data")
-        self.assertIsInstance(r0["t"], int)          # wall-clock ms stamp
+        self.assertIsInstance(r0["t"], int)
 
     def test_save_client_timeline_writes_new_file(self):
         p = telemetry.save_client_timeline("2026_x", {"events": [1, 2, 3]})

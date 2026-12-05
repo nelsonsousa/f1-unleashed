@@ -1,88 +1,127 @@
-/*
- * Standalone SVG track styles.
- *
- * Referenced by each track SVG via <?xml-stylesheet?> so that
- * opening the SVG directly in a browser renders correctly
- * (stroked lines, not filled areas).
- *
- * When the SVG is loaded inside the app, track_map.css takes
- * precedence via higher specificity (.track-map .track).
- */
+:root {
+  --track-width: 6.0px;
+  --line-thickness: 1.0px;
+  --track-width-pct: 0.377%;
+  --line-thickness-pct: 0.063%;
+  --label-distance-scale: 1.6;
+  --label-font-size: calc(var(--track-width) * 1.4);
 
-/* Track paths */
-.track-outline {
-  fill: none;
-  stroke: #DDD;
-  stroke-width: 80;
-  stroke-linecap: butt;
-  stroke-linejoin: miter;
-}
-.track {
-  fill: none;
-  stroke: #C0392B;
-  stroke-width: 40;
-  stroke-linecap: butt;
-  stroke-linejoin: miter;
+  --track-bg: var(--bg-primary);
+  --track-text: var(--text-primary);
+  --track-text-dim: var(--text-secondary);
+  --track-border: var(--border);
+  --track-sf-accent: var(--accent);
+
+  --track-surface: #ddd;
+  --track-outline: #222;
+  --track-centerline: #444;
+  --pit-surface: #bbb;
+
+  --track-corner-marker: var(--c-blue);
+  --track-marshal-light: var(--c-yellow);
+  --track-marshal-light-text: var(--c-red);
+  --track-marshal-post: var(--c-orange);
+  --track-sm-normal: var(--c-red);
+  --track-sm-low: var(--c-blue);
+  --track-overtake-detect: var(--c-green);
+  --track-overtake-activate: var(--c-purple);
+  --track-grid-start: var(--green);
+  --track-speed-trap: var(--c-plain);
+  --track-sector-marker: var(--c-dim);
 }
 
-/* Markers - hidden by default in standalone view */
-.corner-marker,
-.marshal-sector-marker,
-.marshal-light-marker {
+.straight-mode-normal,
+.straight-mode-low,
+.marshall-light,
+.marshall-light-text,
+.marshall-post,
+.marshall-post-text,
+.track-marker{
   display: none;
 }
-
-.corner-bg {
-  fill: #2563eb;
-  stroke: #1d4ed8;
+.track-marker.start-finish,
+.track-marker.track-sector,
+.track-marker.speed-trap{
+  display: inline;
 }
+
+.track-centerline { fill: none; stroke: #222; stroke-width: calc(var(--track-width-pct)); stroke-linecap: round; stroke-linejoin: round; }
+.track-outline { fill: none; stroke: #DDD; stroke-width: calc(var(--track-width-pct) + 2 * var(--line-thickness-pct)); stroke-linecap: round; stroke-linejoin: round; }
+
+path.track { fill: none; stroke: var(--track-outline, #222); stroke-width: calc(var(--track-width-pct)); stroke-linecap: round; stroke-linejoin: round; }
+.marshall-sector { fill: none; stroke: none; stroke-width: calc(var(--track-width-pct)); stroke-linecap: round; stroke-linejoin: round; }
+.marshall-sector-outline { fill: none; stroke: none; stroke-width: calc(var(--track-width-pct) + 2 * var(--line-thickness-pct)); stroke-linecap: round; stroke-linejoin: round; }
+
+.straight-mode-normal, .straight-mode-low { fill: none; stroke-width: calc(var(--track-width-pct)); stroke-linecap: butt; stroke-linejoin: round; }
+.straight-mode-normal { stroke: #c0392b; }
+.straight-mode-low { stroke: #2980b9; }
+
+.marshall-light {
+  fill: #f1c40f; stroke: #000; stroke-width: 0.5; stroke-linejoin: miter;
+  x: calc((var(--track-width) + 2 * var(--line-thickness)) / -2);
+  y: calc((var(--track-width) + 2 * var(--line-thickness)) / -2);
+  width: calc(var(--track-width) + 2 * var(--line-thickness));
+  height: calc(var(--track-width) + 2 * var(--line-thickness));
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.marshall-light-text {
+  fill: red; text-anchor: middle; dominant-baseline: central;
+  font-size: calc(var(--label-font-size)); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
+}
+
+.marshall-post {
+  fill: #e67e22; stroke: none; r: calc((var(--track-width) + 2 * var(--line-thickness)) * 0.6);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.marshall-post-text {
+  fill: #fff; text-anchor: middle; dominant-baseline: central;
+  font-size: calc(var(--label-font-size)); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
+}
+
 .corner-label {
-  fill: white;
-  font-family: Arial, sans-serif;
-  font-weight: bold;
-  text-anchor: middle;
-  dominant-baseline: central;
+  display: none;
+  fill: none; stroke: #DDD; stroke-width: calc(var(--line-thickness) * 0.5); r: calc(var(--track-width) + 2 * var(--line-thickness));
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.corner-label-text {
+  display: none;
+  fill: #DDD; text-anchor: middle; dominant-baseline: central;
+  font-size: calc(var(--label-font-size)); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
 }
 
-.marshal-sector-bg {
-  fill: #f97316;
-  stroke: #ea580c;
+.track-marker {
+  fill: #DDD;
+  stroke: none;
+  x: calc((var(--track-width) + 2 * var(--line-thickness)) / -2);
+  y: calc(var(--line-thickness) / -2);
+  width: calc(var(--track-width) + 2 * var(--line-thickness));
+  height: calc(var(--line-thickness));
 }
-.marshal-sector-label {
-  fill: white;
-  font-family: Arial, sans-serif;
-  font-weight: bold;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
-
-.marshal-light-bg {
-  fill: #22c55e;
-  stroke: #16a34a;
-}
-.marshal-light-label {
-  fill: white;
-  font-family: Arial, sans-serif;
-  font-weight: bold;
-  text-anchor: middle;
-  dominant-baseline: central;
-}
-
-/* Start/finish marker */
-.checker-border {
-  fill: none;
-  stroke: #CCC;
-}
-.checker-black {
-  fill: #333;
-}
-.checker-white {
-  fill: #CCC;
-}
-
-.chevron {
-  fill: none;
-  stroke: #CCC;
-  stroke-linecap: butt;
-  stroke-linejoin: miter;
-}
+.track-marker.corner-marker { fill: #AAA; }
+.track-marker.straight-mode-marker-normal { fill: #AAA; }
+.track-marker.straight-mode-marker-low { fill: #AAA; }
+.track-marker.start-finish { fill: #DDD; height: calc(var(--line-thickness) * 2); }
+.track-marker.grid-start { fill: #DDD; }
+.track-marker.speed-trap { fill: #AAA; }
+.track-marker.track-sector { fill: #AAA; }
+.track-marker.overtake-mode { fill: #AAA; }
+.track-marker.overtake-mode-activation { fill: #AAA; }
+.track-marker.overtake-mode-detection { fill: #AAA; }

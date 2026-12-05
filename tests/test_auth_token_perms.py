@@ -1,6 +1,4 @@
-"""B01 [P3] — the CLI login must persist f1auth.json owner-only (0600); it holds
-the subscription JWT / raw login cookie.
-"""
+"""Auth token perms."""
 import json
 import stat
 import tempfile

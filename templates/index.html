@@ -1,13 +1,13 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>F1 Unleashed</title>
-    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+{% extends "document.html" %}
+
+{% block title %}F1 Unleashed{% endblock %}
+
+{% block head_assets %}
     <link rel="stylesheet" href="{{ asset('css/home.css') }}">
     <link rel="stylesheet" href="{{ asset('css/settings.css') }}">
-</head>
+{% endblock %}
+
+{% block document_body %}
 <body>
     <div class="container">
         <header>
@@ -21,7 +21,7 @@
                         <span class="auth-indicator not-logged-in"></span>
                         <span class="auth-text">Checking...</span>
                     </div>
-                    <button class="btn-login" id="loginBtn" onclick="handleLogin()">Login</button>
+                    <button class="btn-login" id="loginBtn" onclick="F1Unleashed.home.handleLogin()">Login</button>
                 </div>
             </div>
         </header>
@@ -56,11 +56,16 @@
                     <a href="#" class="btn-live" id="btnLive">Watch Live</a>
                     <a href="#" class="btn-from-start" id="btnFromStart">From Start</a>
                 </div>
+                <p class="live-unavailable hidden" id="liveUnavailable" role="status"></p>
             </div>
             <p class="countdown-date" id="countdownDate"></p>
+            <p class="connection-status" id="connectionStatus" role="status"></p>
+            <div class="check-now" id="checkNowPanel">
+                <button type="button" class="btn-login" id="checkNowBtn" onclick="F1Unleashed.home.checkSignalrNow()">Check now</button>
+                <p class="check-now-result" id="checkNowResult" role="status"></p>
+            </div>
         </section>
 
-        <!-- Two-column layout: schedule grid on the left, cache panel on right. -->
         <div class="home-body">
             <main class="schedule-pane">
                 <div class="schedule-header">
@@ -91,37 +96,32 @@
                 </div>
                 <div class="cached-list" id="cachedList"></div>
                 <div class="storage-actions">
-                    <button class="btn-secondary" onclick="refreshCache()">Refresh</button>
-                    <button class="btn-secondary" onclick="openCacheFolder()">Open folder</button>
+                    <button class="btn-secondary" onclick="F1Unleashed.home.refreshCache()">Refresh</button>
+                    <button class="btn-secondary" onclick="F1Unleashed.home.openCacheFolder()">Open folder</button>
                 </div>
             </aside>
         </div>
 
-        <footer class="page-footer">
-            <a class="footer-help" href="/help" title="Help &amp; documentation" aria-label="Help">
-                <svg viewBox="0 0 24 24"><path d="M11 18h2v-2h-2v2zm1-16C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-2.21 0-4 1.79-4 4h2c0-1.1.9-2 2-2s2 .9 2 2c0 2-3 1.75-3 5h2c0-2.25 3-2.5 3-5 0-2.21-1.79-4-4-4z"/></svg>
-            </a>
-            <span>F1 Unleashed <span id="appVersion"></span></span>
-            <a id="updateAvailable" class="update-available hidden" href="#" target="_blank" rel="noopener"></a>
-            <button class="open-settings footer-settings" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.488.488 0 00-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 00-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg></button>
-            <small class="footer-legal">Unofficial &middot; not affiliated with Formula 1 or the FIA. F1&reg; and FORMULA 1&reg; are trademarks of Formula One Licensing B.V.</small>
-        </footer>
+        {% include "components/page_footer.html" %}
     </div>
 
-    <!-- Login Modal -->
     <div class="modal" id="loginModal">
         <div class="modal-content">
             <div class="modal-header">
                 <h3>Login to Formula 1</h3>
-                <button class="close-btn" onclick="closeLoginModal()">&times;</button>
+                <button class="close-btn" onclick="F1Unleashed.home.closeLoginModal()">&times;</button>
             </div>
             <div class="modal-body" id="loginModalBody">
-                <!-- Content populated by JS -->
+                
             </div>
         </div>
     </div>
 
+    <script src="{{ asset('js/utils/namespace.js') }}"></script>
+    <script src="{{ asset('js/utils/log.js') }}" data-level="{{ client_log_level }}"></script>
+    <script src="{{ asset('js/utils/html_escape.js') }}"></script>
     <script src="{{ asset('js/home.js') }}"></script>
+    <script src="{{ asset('js/utils/modal.js') }}"></script>
     <script src="{{ asset('js/settings.js') }}"></script>
 </body>
-</html>
+{% endblock %}

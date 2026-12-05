@@ -1,7 +1,3 @@
-"""WB-9 batch 1 — TrackStatusProcessor: combines SessionStatus (authoritative)
-with the safety-car overlay from TrackStatus/RaceControlMessages into a single
-badge + scrubber marker, fired once per colour change.
-"""
 import unittest
 from datetime import datetime, timezone
 
@@ -39,10 +35,9 @@ class TrackStatusProcessorTests(unittest.TestCase):
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("SessionStatus", {"Status": "Started"}, ct)
         bus.emit("TrackStatus", {"Message": "SCDeployed"}, ct)
-        bus.emit("TrackStatus", {"Message": "VSCDeployed"}, ct)  # consecutive yellow
+        bus.emit("TrackStatus", {"Message": "VSCDeployed"}, ct)
         bus.emit("TrackStatus", {"Message": "AllClear"}, ct)
         self.assertEqual(status[-1], {"status": "green", "message": "GREEN FLAG"})
-        # SC->VSC is a consecutive yellow: only one "SC" marker, no extra "VSC".
         self.assertEqual(events, ["GREEN", "SC", "GREEN"])
 
     def test_red_flag_is_authoritative_and_ignores_safety_car_overlay(self):
@@ -50,7 +45,7 @@ class TrackStatusProcessorTests(unittest.TestCase):
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("SessionStatus", {"Status": "Started"}, ct)
         bus.emit("SessionStatus", {"Status": "Aborted"}, ct)
-        bus.emit("TrackStatus", {"Message": "SCDeployed"}, ct)   # ignored: not racing
+        bus.emit("TrackStatus", {"Message": "SCDeployed"}, ct)
         self.assertEqual(status[-1], {"status": "red", "message": "RED FLAG"})
 
     def test_rcm_safety_car_deployed_sets_sc_state(self):

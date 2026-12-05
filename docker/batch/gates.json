@@ -1,0 +1,10 @@
+{
+  "baseline_default": "6f2db4e",
+  "patch_min": 90.0,
+  "project_delta_min": 0.0,
+  "critical_branch_min": 100.0,
+  "critical_paths": [
+    "app/services/signalr_client.py",
+    "app/processing/**"
+  ]
+}

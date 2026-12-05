@@ -1,64 +1,49 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>{% block title %}F1 Live Timing{% endblock %}</title>
-    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-    <link rel="manifest" href="/static/manifest.json">
+{% extends "document.html" %}
+
+{% block title %}F1 Live Timing{% endblock %}
+
+{% block manifest %}<link rel="manifest" href="/static/manifest.json">{% endblock %}
+
+{% block head_assets %}
     <link rel="stylesheet" href="{{ asset('css/base.css') }}">
     <link rel="stylesheet" href="{{ asset('css/components/header.css') }}">
     <link rel="stylesheet" href="{{ asset('css/components/status_footer.css') }}">
     <link rel="stylesheet" href="{{ asset('css/components/player_help.css') }}">
-    <link rel="stylesheet" href="{{ asset('css/audio_output_picker.css') }}">
+    <link rel="stylesheet" href="{{ asset('css/components/tiles/position_swap.css') }}">
     {% block styles %}{% endblock %}
     <meta name="theme-color" content="#0a0a0a">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     {% block head %}{% endblock %}
-</head>
+{% endblock %}
+
+{% block document_body %}
 <body class="session-{{ session_type }}">
     {% include "components/header.html" %}
 
     {% block content %}{% endblock %}
 
-    {# Status footer (card 20): live/replay, stream rate, message count, cache
-       size, data-outage health — ~half the header height at the window bottom. #}
-    <footer class="status-footer" id="statusFooter">
-        <span class="sf-item sf-mode"><span class="sf-dot" id="sfModeDot"></span><span id="sfMode">—</span></span>
-        <span class="sf-item"><span class="sf-light" id="sfStreamLight"></span><span class="sf-label">Stream</span><span class="sf-val" id="sfRate">0 msg/s</span></span>
-        <span class="sf-item"><span class="sf-label">Messages</span><span class="sf-val" id="sfMsgs">0</span></span>
-        <span class="sf-item" title="Total on-disk size of this session's cache (live.jsonl + commentary audio + team radio)"><span class="sf-label">Cache</span><span class="sf-val" id="sfCache">—</span></span>
-        <span class="sf-item"><span class="sf-light" id="sfAudioLight"></span><span class="sf-label">Audio</span><span class="sf-val" id="sfAudio">—</span></span>
-        <span class="sf-item" title="Data buffered ahead of the current playback (processed edge − playhead)"><span class="sf-label" id="sfDataBufLabel">Data buf</span><span class="sf-val" id="sfDataBuf">—</span></span>
-        <span class="sf-item" title="Audio available ahead of the current playback (audio edge/end − playhead)"><span class="sf-label">Audio buf</span><span class="sf-val" id="sfAudioBuf">—</span></span>
-        <span class="sf-item sf-health"><span class="sf-label">Data</span><span class="sf-hbox h-green" id="sfhTiming">TIMING</span><span class="sf-hbox h-green" id="sfhTel">TELEMETRY</span><span class="sf-hbox h-green" id="sfhPos">POSITION</span></span>
-        <span class="sf-item sf-live-only hidden"><span class="sf-label">&#8595; Data</span><span class="sf-val" id="sfDlDataVal">—</span></span>
-        <span class="sf-item sf-live-only hidden"><span class="sf-label">&#8595; Audio</span><span class="sf-val" id="sfDlAudioVal">—</span></span>
-        <span class="sf-item sf-help"><a class="sf-help-link open-player-help" href="#" title="How the player works — readable while playback continues">Help</a></span>
-    </footer>
+    {% include "components/status_footer.html" %}
 
-
-    <!-- <script src="https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js"></script> -->
+    <script src="{{ asset('js/utils/namespace.js') }}"></script>
+    <script src="{{ asset('js/utils/log.js') }}" data-level="{{ client_log_level }}"></script>
     <script>
-        // Session configuration (injected by server)
-        window.SESSION_CONFIG = {
+        window.F1Unleashed.config = {
             sessionId: {{ session_id | tojson }},
-            sessionType: {{ session_type | tojson }},
-            apiBase: '/api/v1/livetiming/stream'
+            sessionType: {{ session_type | tojson }}
         };
-    </script>
-    <script src="{{ asset('js/utils/circuits.js') }}"></script>
+</script>
+    <script src="{{ asset('js/utils/html_escape.js') }}"></script>
+    <script src="{{ asset('js/utils/modal.js') }}"></script>
     <script src="{{ asset('js/base.js') }}"></script>
+    <script src="{{ asset('js/components/metrics.js') }}"></script>
     <script src="{{ asset('js/lib/aac_fmp4.js') }}"></script>
-    <script src="{{ asset('js/audio_telemetry.js') }}"></script>
+    <script src="{{ asset('js/lib/position_swap.js') }}"></script>
     <script src="{{ asset('js/components/header.js') }}"></script>
-    <script src="{{ asset('js/audio_output_picker.js') }}"></script>
     <script src="{{ asset('js/components/status_footer.js') }}"></script>
     <script src="{{ asset('js/components/player_help.js') }}"></script>
-    <!-- Settings dialog lives on the home page only; here we load it solely to
-         prime window.F1_SETTINGS (read once at load, e.g. team-radio auto-play). -->
+    
     <script src="{{ asset('js/settings.js') }}"></script>
     {% block scripts %}{% endblock %}
 </body>
-</html>
+{% endblock %}

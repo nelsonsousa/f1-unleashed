@@ -4,7 +4,7 @@ All notable changes to F1Unleashed are documented here, per release. Format loos
 follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/).
 
-This project ships on two tracks — see `CLAUDE.local.md`'s environment model:
+This project ships on two tracks:
 - **`main`** — stable release, tagged `vX.Y.Z`.
 - **`next`** — public preview, tagged `vX.Y.Z-bN` (beta), ahead of `main`, not yet
   promoted.
@@ -12,6 +12,42 @@ This project ships on two tracks — see `CLAUDE.local.md`'s environment model:
 ## [Unreleased]
 
 Nothing pending.
+
+---
+
+## [3.0.0] — 2026-12-05
+
+### Analysis and timing
+
+- **Analysis service**: a new service that pushes real-time notifications to your app.
+- **Live predictions**: lap time and qualifying order, predicted during hot laps.
+- **Pit stop time loss**: measured against actual stops in the race.
+- **Timing**: improved colour coding.
+- **Animated position swaps**: when a driver overtakes another, an animation and highlight in the standings show immediately what happened.
+
+### Track, telemetry and weather
+
+- **New track maps**: built from official FIA documents and calibrated automatically for each event.
+- **Telemetry and position processing**: smoother animations and better placement.
+- **Weather**: better forecasts and rain tiles. The weather radar shows how rain is moving near the circuit.
+
+### Live sessions and audio
+
+- **Live session detection**: F1's stream is monitored from one hour before the scheduled session time.
+- **Faster reconnections** when a connection drops.
+- **Audio capture**: more reliable download, and better sync between audio and data.
+
+### Replay and playback
+
+- **Reprocessing**: a previously captured session is now processed much faster, normally in under a minute (slightly more for races).
+- **Instant seek** during playback.
+
+### Installation, login and notifications
+
+- **Docker**: the whole app runs inside a container, with easier installation and configuration and no dependencies to install.
+- **Login**: better management of expiring or expired tokens, with notifications.
+- **Push notifications**: ntfy, Discord or Slack tell you when a session is about to start, when it goes live and when your login token is about to expire.
+- **Update checker**: tells you when a new version is available.
 
 ---
 

@@ -1,14 +1,9 @@
-"""WB-9 batch 1 — DriverListProcessor: merges incremental DriverList updates
-per car number (a later message may fill in fields an earlier one omitted)
-and resolves a display colour (F1 TeamColour if present, else the hardcoded
-fallback).
-"""
 import unittest
 from datetime import datetime, timezone
 
 from app.processing.message_bus import SessionMessageBus
 from app.processing.processors.driver_list_processor import DriverListProcessor
-from app.processing.processors.standings_processor import TEAM_COLORS, DEFAULT_CAR_COLOR
+from app.processing.timing.standings import get_team_colors, get_default_car_color
 
 
 class DriverListProcessorTests(unittest.TestCase):
@@ -39,12 +34,10 @@ class DriverListProcessorTests(unittest.TestCase):
         bus, got = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("DriverList", {"1": {"Tla": "VER"}}, ct)
-        expected = TEAM_COLORS.get("1", DEFAULT_CAR_COLOR)
+        expected = get_team_colors().get("1", get_default_car_color())
         self.assertEqual(got[-1]["1"]["color"], expected)
 
     def test_later_message_merges_fields_missing_from_the_first(self):
-        # Canonical case (Canada FP1 2026): first DriverList carries only
-        # Tla/Line; TeamName/TeamColour arrive in a later incremental update.
         bus, got = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("DriverList", {"44": {"Tla": "HAM"}}, ct)

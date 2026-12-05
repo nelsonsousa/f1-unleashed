@@ -1,0 +1,43 @@
+{
+  "kind": "ics",
+  "ics_mode": "valid",
+  "year": 2026,
+  "normalisers": {
+    "regex": [
+      {
+        "pattern": "127\\.0\\.0\\.1:\\d+",
+        "replace": "127.0.0.1:<PORT>"
+      },
+      {
+        "pattern": "(?s)^(curl failed \\(exit \\d+\\)) fetching .*$",
+        "replace": "\\1"
+      },
+      {
+        "pattern": "(?s)^(Content line could not be parsed into parts).*$",
+        "replace": "\\1"
+      }
+    ]
+  },
+  "expect": {
+    "changed_keys": [
+      "Alpha Grand Prix",
+      "Beta Grand Prix"
+    ],
+    "events": [
+      "Alpha Grand Prix",
+      "Beta Grand Prix"
+    ],
+    "exception": null,
+    "message": null,
+    "mode": "valid",
+    "outcome": "ok",
+    "sessions": [
+      "Alpha Grand Prix|Practice 1|2026-03-06T03:30:00Z",
+      "Alpha Grand Prix|Qualifying|2026-03-07T07:00:00Z",
+      "Alpha Grand Prix|Race|2026-03-08T06:00:00Z",
+      "Beta Grand Prix|Practice 1|2026-03-20T03:30:00Z",
+      "Beta Grand Prix|Race|2026-03-22T06:00:00Z"
+    ],
+    "url": "http://127.0.0.1:<PORT>/valid.ics"
+  }
+}

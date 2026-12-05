@@ -1,120 +1,343 @@
-/**
- * Track Map Tile
- *
- * Listens to:
- *   - trackCircuit: load the track SVG (server-normalised circuit name)
- *   - position: car positions {num: [x, y, distPct]}
- *   - driverList: driver identity (tla, teamColour)
- *   - trackStatus: flash track on green/red/sc/vsc
- *   - yellowFlag: highlight sectors under yellow
- */
-
 (function() {
+    const messageBus = F1Unleashed.messageBus;
     const state = {
         trackSvg: null,
         carMarkersGroup: null,
-        markerOverlay: null,   // transparent overlay SVG holding the markers (card z9L5gqpj)
-        origViewBox: null,     // the SVG's authored (non-square) viewBox — kept for the mini-map
-        rainOverlay: null,     // transparent overlay SVG holding the rain contours (card zdXIoU5O)
-        rainGroup: null,       // <g> (track-root matrix) the server contour body is injected into
-        pendingRain: null,     // contour body buffered until the overlays are built
-        overlayRO: null,       // ResizeObserver keeping the overlay boxes on the track SVG's rect
+        markerOverlay: null,
+        origViewBox: null,
+        rainOverlay: null,
+        rainCanvas: null,
+        rainRenderer: null,
+        trackRain: null,
+        overlayRO: null,
         carMarkers: {},
-        driverInfo: {},      // num -> {tla, color}
-        driverStatus: {},    // num -> "RET"|"STOP"|... (card 55: hide RET/STOP markers)
-        scale: 1,
-        rotation: 0,
+        driverInfo: {},
+        driverStatus: {},
         markerRadius: 50,
         markerFontSize: 40,
         markerStrokeWidth: 8,
         location: null,
         lastFlashColour: null,
+        year: null,
+        cacheKey: null,
+        rotationDeg: 0,
+        northHeadingDeg: null,
+        trackMetadata: null,
+        calibration: null,
+        mapFetchInFlight: false,
+        centrelineSource: null,
+        centrelineStations: null,
+        centrelineMatrix: null,
     };
 
-    const TARGET_MARKER_RADIUS_PX = 12.5;   // +25% (card 70); font tracks radius (0.9×)
-
-    // =========================================================================
-    // Track Loading
-    // =========================================================================
-
-    function normalizeLocation(name) {
-        return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, '_');
+    const TARGET_MARKER_RADIUS_PX = 12.5;
+    function cssPx(name, fallback) {
+        const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(name));
+        return Number.isFinite(v) ? v : fallback;
+    }
+    function setLineWidths(svg, unitsPerPx, mini) {
+        const trackPx = cssPx('--track-line-px', 3.5);
+        const outlinePx = cssPx('--track-outline-px', 3.875);
+        const edgePx = mini ? cssPx('--mini-edge-px', 1.5) : outlinePx;
+        const trackW = trackPx * unitsPerPx;
+        const sectorW = Math.max(trackW, cssPx('--track-width-units', 15) - edgePx * unitsPerPx);
+        svg.style.setProperty('--tm-track-w', trackW.toFixed(3));
+        svg.style.setProperty('--tm-outline-w', (outlinePx * unitsPerPx).toFixed(3));
+        svg.style.setProperty('--tm-sector-w', sectorW.toFixed(3));
+        svg.style.setProperty('--tm-sector-outline-w', (sectorW + (outlinePx - trackPx) * unitsPerPx).toFixed(3));
+        if (mini) svg.style.setProperty('--tm-edge-w', (edgePx * unitsPerPx).toFixed(3));
+        const markerW = cssPx('--track-width-units', 15) + edgePx * unitsPerPx;
+        svg.style.setProperty('--tm-marker-w', markerW.toFixed(3));
+        layoutStartFinish(svg, markerW);
     }
 
-    async function loadTrackSvg(location) {
-        state.location = location;
-        const mappedName = window.CircuitUtils?.getSvgFilenameSync(location);
-        const filename = mappedName || normalizeLocation(location);
-        const svgUrl = `/static/images/tracks/${filename}.svg`;
-
-        try {
-            const response = await fetch(svgUrl);
-            if (!response.ok) return;
-
-            const svgText = await response.text();
-            const parser = new DOMParser();
-            const svgDoc = parser.parseFromString(svgText, 'image/svg+xml');
-            const svgElement = svgDoc.querySelector('svg');
-            if (!svgElement) return;
-
-            const trackRoot = svgElement.querySelector('#track-root');
-            if (trackRoot) {
-                state.scale = parseFloat(trackRoot.dataset.scale) || 0.05;
-                state.rotation = parseFloat(trackRoot.dataset.rotation) || 0;
+    function layoutStartFinish(svg, width) {
+        const cols = Math.max(1, Math.round(cssPx('--sf-cols', 3)));
+        const rows = Math.max(1, Math.round(cssPx('--sf-rows', 3)));
+        const thickness = width / cols * rows;
+        const NS = 'http://www.w3.org/2000/svg';
+        for (const el of svg.querySelectorAll('.track-marker.start-finish')) {
+            let g = el;
+            if (el.tagName !== 'g') {
+                g = document.createElementNS(NS, 'g');
+                g.setAttribute('class', 'track-marker start-finish sf-checker');
+                g.setAttribute('transform', el.getAttribute('transform'));
+                el.replaceWith(g);
             }
+            g.replaceChildren();
+            const w = width / cols;
+            const h = thickness / rows;
+            for (let r = 0; r < rows; r++) {
+                for (let c = 0; c < cols; c++) {
+                    const sq = document.createElementNS(NS, 'rect');
+                    sq.setAttribute('class', (r + c) % 2 === 0 ? 'sf-cell-dark' : 'sf-cell-light');
+                    sq.setAttribute('x', (-width / 2 + c * w).toFixed(3));
+                    sq.setAttribute('y', (-thickness / 2 + r * h).toFixed(3));
+                    sq.setAttribute('width', w.toFixed(3));
+                    sq.setAttribute('height', h.toFixed(3));
+                    g.appendChild(sq);
+                }
+            }
+        }
+    }
 
-            const trackMap = document.getElementById('trackMap');
-            if (trackMap) {
+    function reportMapStatus(event, data) {
+        if (F1Unleashed.tiles.mapStatus) F1Unleashed.tiles.mapStatus.report(event, data);
+    }
+
+    function refreshMapStatus() {
+        if (F1Unleashed.tiles.mapStatus) F1Unleashed.tiles.mapStatus.refresh();
+    }
+
+    const COMPASS_R = 12;
+    const COMPASS_TICK_LEN = 3;
+    const COMPASS_CX = 18;
+    const COMPASS_CY = 19;
+
+    function ensureCompassOverlay() {
+        const trackMap = document.getElementById('trackMap');
+        if (!trackMap) return null;
+        let el = document.getElementById('trackCompass');
+        if (el) return el;
+
+        el = document.createElementNS(_SVGNS, 'svg');
+        el.id = 'trackCompass';
+        el.setAttribute('class', 'track-compass');
+        el.setAttribute('viewBox', '0 0 36 36');
+        el.setAttribute('aria-hidden', 'true');
+        el.hidden = true;
+
+        const rotor = document.createElementNS(_SVGNS, 'g');
+        rotor.id = 'trackCompassRotor';
+        el.appendChild(rotor);
+
+        const label = document.createElementNS(_SVGNS, 'text');
+        label.setAttribute('class', 'compass-n-label');
+        label.setAttribute('x', COMPASS_CX);
+        label.setAttribute('y', COMPASS_CY - COMPASS_R - 3);
+        label.setAttribute('text-anchor', 'middle');
+        label.textContent = 'N';
+        rotor.appendChild(label);
+
+        const ring = document.createElementNS(_SVGNS, 'circle');
+        ring.setAttribute('class', 'compass-ring');
+        ring.setAttribute('cx', COMPASS_CX);
+        ring.setAttribute('cy', COMPASS_CY);
+        ring.setAttribute('r', COMPASS_R);
+        rotor.appendChild(ring);
+
+        [0, 90, 180, 270].forEach(deg => {
+            const rad = (deg - 90) * Math.PI / 180;
+            const ox = Math.cos(rad), oy = Math.sin(rad);
+            const tick = document.createElementNS(_SVGNS, 'line');
+            tick.setAttribute('class', 'compass-tick');
+            tick.setAttribute('x1', (COMPASS_CX + ox * COMPASS_R).toFixed(2));
+            tick.setAttribute('y1', (COMPASS_CY + oy * COMPASS_R).toFixed(2));
+            tick.setAttribute('x2', (COMPASS_CX + ox * (COMPASS_R - COMPASS_TICK_LEN)).toFixed(2));
+            tick.setAttribute('y2', (COMPASS_CY + oy * (COMPASS_R - COMPASS_TICK_LEN)).toFixed(2));
+            rotor.appendChild(tick);
+        });
+
+        const needle = document.createElementNS(_SVGNS, 'polygon');
+        needle.id = 'trackCompassNeedle';
+        needle.setAttribute('class', 'compass-needle');
+        const nl = COMPASS_R - 2;
+        needle.setAttribute('points', `0,${-nl} 2.6,5 0,2.4 -2.6,5`);
+        needle.setAttribute('transform', `translate(${COMPASS_CX}, ${COMPASS_CY})`);
+        rotor.appendChild(needle);
+
+        trackMap.appendChild(el);
+        return el;
+    }
+
+    function updateCompassHeading(deg) {
+        const el = ensureCompassOverlay();
+        if (!el) return;
+        const wasHidden = el.hidden;
+        el.hidden = false;
+        const rotor = document.getElementById('trackCompassRotor');
+        if (rotor) {
+            rotor.setAttribute('transform',
+                `rotate(${deg.toFixed(1)}, ${COMPASS_CX}, ${COMPASS_CY})`);
+        }
+
+        if (window.OverlayPlacement) {
+            if (wasHidden) window.dispatchEvent(new Event('overlays:relayout'));
+            return;
+        }
+        const weatherOverlay = document.getElementById('weatherOverlay');
+        const weatherHasLeft = weatherOverlay && weatherOverlay.classList.contains('anchor-top-left');
+        el.classList.toggle('pos-top-left', !weatherHasLeft);
+        el.classList.toggle('pos-top-right', weatherHasLeft);
+    }
+
+    function normalizeLocation(name) {
+        return name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '_');
+    }
+
+    const MAP_FETCH_MAX_RETRIES = 12;
+    const MAP_FETCH_RETRY_MS = 10000;
+
+    function loadTrackSvg(location) {
+        state.location = location;
+        if (!state.year || !state.cacheKey) {
+            F1Unleashed.log.warn('Track map: year/cacheKey not yet known from state:full, cannot load track map');
+            return;
+        }
+        fetchTrackMap(0);
+    }
+
+    function applyTrackSvg(svgText) {
+        const parser = new DOMParser();
+        const svgDoc = parser.parseFromString(svgText, 'image/svg+xml');
+        const svgElement = svgDoc.querySelector('svg');
+        if (!svgElement) return;
+
+        const trackMap = document.getElementById('trackMap');
+        if (trackMap) {
                 trackMap.innerHTML = '';
-                svgElement.classList.add('track-base-layer');   // z-index anchor for the overlays
+                svgElement.classList.add('track-base-layer');
                 trackMap.appendChild(svgElement);
                 state.trackSvg = svgElement;
+                cacheCentrelineGeometry(svgElement);
 
-                // Reframe the map to a SQUARE viewBox — extend the shorter dimension symmetrically
-                // (equal margin on both sides) so the near-square tile isn't letterboxed and the rain
-                // overlay fills it; the track sits centred. The authored viewBox is already ~1.2x the
-                // track's long side, matching the server's rain coverage square. (card zdXIoU5O)
                 state.origViewBox = svgElement.getAttribute('viewBox');
-                if (state.origViewBox) {
-                    const [vx, vy, vw, vh] = state.origViewBox.split(/\s+/).map(Number);
-                    const side = Math.max(vw, vh);
-                    svgElement.setAttribute('viewBox',
-                        `${vx - (side - vw) / 2} ${vy - (side - vh) / 2} ${side} ${side}`);
-                }
 
                 const viewBox = svgElement.getAttribute('viewBox');
                 if (viewBox) {
-                    const vbWidth = parseFloat(viewBox.split(/\s+/)[2]);
-                    const renderedWidth = svgElement.getBoundingClientRect().width;
-                    const f1PerPx = vbWidth / (renderedWidth * state.scale);
+                    const vbParts = viewBox.split(/\s+/).map(Number);
+                    const rendered = svgElement.getBoundingClientRect();
+                    const pxPerUnit = Math.min(rendered.width / vbParts[2], rendered.height / vbParts[3]);
+                    const f1PerPx = 1 / pxPerUnit;
 
                     state.markerRadius = TARGET_MARKER_RADIUS_PX * f1PerPx;
                     state.markerFontSize = (TARGET_MARKER_RADIUS_PX * 0.9) * f1PerPx;
                     state.markerStrokeWidth = f1PerPx;
 
-                    svgElement.querySelectorAll('.track-outline').forEach(el => {
-                        el.setAttribute('stroke-width', (6 * f1PerPx).toFixed(1));
-                    });
-                    svgElement.querySelectorAll('.track').forEach(el => {
-                        el.setAttribute('stroke-width', (2 * f1PerPx).toFixed(1));
-                    });
+                    setLineWidths(svgElement, f1PerPx);
                 }
 
-                buildTrackOverlays(trackMap, svgElement);   // rain + markers on their own layers
+                buildTrackOverlays(trackMap, svgElement);
 
                 const calibrating = document.getElementById('trackCalibrating');
                 if (calibrating) calibrating.style.display = 'none';
 
-                if (_mini.pending) mountMini(_mini.pending);   // dashboard requested it before load
-            }
-        } catch (e) {
-            console.warn('Failed to load track SVG:', e);
+                if (typeof state.northHeadingDeg === 'number') {
+                    updateCompassHeading(state.northHeadingDeg);
+                }
+
+                if (_mini.pending) mountMini(_mini.pending);
+                reportMapStatus('mapLoaded');
+                refreshMapStatus();
         }
     }
 
-    // =========================================================================
-    // Car Markers
-    // =========================================================================
+    async function fetchTrackMapFromUrl(url) {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) return;
+            applyTrackSvg(await response.text());
+        } catch (e) {
+            F1Unleashed.log.warn('Failed to load track SVG:', e);
+        }
+    }
+
+    async function fetchTrackMap(attempt) {
+        const base = `/api/v1/tracks/${state.year}/${state.cacheKey}`;
+        state.mapFetchInFlight = true;
+        try {
+            const response = await fetch(`${base}/map`);
+            if (response.status === 404) {
+                let buildable = false;
+                try {
+                    const body = await response.json();
+                    buildable = !!body.buildable;
+                } catch (e) {   }
+                if (buildable && attempt < MAP_FETCH_MAX_RETRIES) {
+                    setTimeout(() => fetchTrackMap(attempt + 1), MAP_FETCH_RETRY_MS);
+                } else {
+                    reportMapStatus('mapMissing');
+                }
+                return;
+            }
+            if (!response.ok) {
+                reportMapStatus('mapMissing');
+                return;
+            }
+            applyTrackSvg(await response.text());
+            if (!state.trackMetadata) await fetchTrackMetadataFromUrl(`${base}/metadata`);
+        } catch (e) {
+            F1Unleashed.log.warn('Failed to load track SVG:', e);
+            reportMapStatus('mapMissing');
+        } finally {
+            state.mapFetchInFlight = false;
+        }
+    }
+
+    async function fetchTrackMetadataFromUrl(url) {
+        try {
+            const response = await fetch(url);
+            if (!response.ok) return;
+            state.trackMetadata = await response.json();
+            reportMapStatus('storedCalibration', state.trackMetadata && state.trackMetadata.calibration);
+        } catch (e) {
+            F1Unleashed.log.warn('Failed to load track metadata:', e);
+        }
+    }
+
+    function cacheCentrelineGeometry(svgElement) {
+        const g = svgElement.querySelector('g.track');
+        state.centrelineMatrix = (g && g.transform.baseVal.numberOfItems)
+            ? g.transform.baseVal.consolidate().matrix : null;
+    }
+
+    function metadataCentreline() {
+        const meta = state.trackMetadata;
+        if (!meta || !Array.isArray(meta.centreline_points_pdf)) return null;
+        if (state.centrelineSource === meta) return state.centrelineStations;
+        const pts = meta.centreline_points_pdf;
+        const n = pts.length;
+        if (n < 2) return null;
+        const cum = new Float64Array(n + 1);
+        for (let i = 0; i < n; i++) {
+            const a = pts[i], b = pts[(i + 1) % n];
+            cum[i + 1] = cum[i] + Math.hypot(b[0] - a[0], b[1] - a[1]);
+        }
+        state.centrelineSource = meta;
+        state.centrelineStations = { pts, cum, total: cum[n] };
+        return state.centrelineStations;
+    }
+
+    function dpToXY(dp) {
+        const cl = metadataCentreline();
+        if (!cl || !cl.total) return null;
+        const target = ((((dp % 100) + 100) % 100) / 100) * cl.total;
+        let lo = 0, hi = cl.pts.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (cl.cum[mid] <= target) lo = mid; else hi = mid - 1;
+        }
+        const a = cl.pts[lo], b = cl.pts[(lo + 1) % cl.pts.length];
+        const seg = cl.cum[lo + 1] - cl.cum[lo];
+        const t = seg > 0 ? (target - cl.cum[lo]) / seg : 0;
+        const x = a[0] + t * (b[0] - a[0]), y = a[1] + t * (b[1] - a[1]);
+        const m = state.centrelineMatrix;
+        if (!m) return { x, y };
+        return { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f };
+    }
+
+    function carToXY(x, y) {
+        const cal = state.calibration, meta = state.trackMetadata;
+        if (!cal || !meta || !meta.svg_to_meters || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+        const a = cal.rotation_deg * Math.PI / 180;
+        const cos = Math.cos(a), sin = Math.sin(a), px = x / 10, py = y / 10;
+        const mx = cal.scale * (cos * px - sin * py) + cal.tx;
+        const my = cal.scale * (sin * px + cos * py) + cal.ty;
+        const ux = mx / meta.svg_to_meters, uy = my / meta.svg_to_meters;
+        const m = state.centrelineMatrix;
+        if (!m) return { x: ux, y: uy };
+        return { x: m.a * ux + m.c * uy + m.e, y: m.b * ux + m.d * uy + m.f };
+    }
 
     function getContrastColor(hex) {
         const r = parseInt(hex.slice(1, 3), 16);
@@ -131,25 +354,18 @@
         }
     }
 
-    // The track SVG used to hold BOTH the rain contours (#weather-contours) and the car markers
-    // (#car-markers) inline, so a marker move — or a rain update — repainted the whole SVG,
-    // contours included. Split them onto their own transparent overlay SVGs, each sharing the
-    // track's viewBox + track-root (F1→user) matrix so their content lands at identical pixels.
-    // Stacking (z-index in CSS): rain (behind the track lines) < track < markers.
-    // (cards z9L5gqpj markers, zdXIoU5O rain)
     const _SVGNS = 'http://www.w3.org/2000/svg';
 
     function makeAlignedLayer(trackSvg, className, groupId) {
         const svg = document.createElementNS(_SVGNS, 'svg');
         svg.setAttribute('viewBox', trackSvg.getAttribute('viewBox') || '0 0 100 100');
         svg.setAttribute('class', className);
-        const root = trackSvg.querySelector('#track-root');
-        const m = (root && root.transform.baseVal.numberOfItems)
-            ? root.transform.baseVal.consolidate().matrix : null;
+        if (className === 'track-rain-layer') {
+
+            svg.setAttribute('preserveAspectRatio', 'none');
+        }
         const group = document.createElementNS(_SVGNS, 'g');
         group.setAttribute('id', groupId);
-        if (m) group.setAttribute('transform',
-            `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`);
         svg.appendChild(group);
         return { svg, group };
     }
@@ -157,55 +373,116 @@
     function buildTrackOverlays(container, trackSvg) {
         const rain = makeAlignedLayer(trackSvg, 'track-rain-layer', 'weather-contours');
         const mark = makeAlignedLayer(trackSvg, 'track-marker-layer', 'car-markers-overlay');
-        container.appendChild(rain.svg);          // rain first; CSS z-index keeps it behind the track
+        container.appendChild(rain.svg);
         container.appendChild(mark.svg);
-        state.rainOverlay = rain.svg; state.rainGroup = rain.group;
+        state.rainOverlay = rain.svg;
+        buildRainRenderer(container);
         state.markerOverlay = mark.svg; state.carMarkersGroup = mark.group;
-        state.carMarkers = {};                    // markers re-created into the fresh group next frame
-        // Click a car → focus that driver (+ neighbours in a race) on the dashboard.
+        state.carMarkers = {};
         mark.group.addEventListener('click', (e) => {
             const mk = e.target.closest('.car-marker');
-            if (mk && window.F1Dashboard) window.F1Dashboard.focus(mk.dataset.driver);
+            if (mk && F1Unleashed.tiles.dashboard) F1Unleashed.tiles.dashboard.focus(mk.dataset.driver);
         });
-        if (state.pendingRain != null) { rain.group.innerHTML = state.pendingRain; state.pendingRain = null; }
         syncOverlayBoxes();
         if (state.overlayRO) state.overlayRO.disconnect();
         state.overlayRO = new ResizeObserver(syncOverlayBoxes);
         state.overlayRO.observe(container);
     }
 
-    // Keep both overlay boxes exactly on the (aspect-fitted, centred) track SVG's rendered rect,
-    // so they share its pixel mapping. Re-run whenever the tile resizes.
     function syncOverlayBoxes() {
         const trk = state.trackSvg, cont = document.getElementById('trackMap');
         if (!trk || !cont) return;
         const cr = cont.getBoundingClientRect(), tr = trk.getBoundingClientRect();
-        for (const ov of [state.rainOverlay, state.markerOverlay]) {
-            if (!ov) continue;
-            ov.style.setProperty('--ov-left', (tr.left - cr.left).toFixed(1) + 'px');
-            ov.style.setProperty('--ov-top', (tr.top - cr.top).toFixed(1) + 'px');
-            ov.style.setProperty('--ov-w', tr.width.toFixed(1) + 'px');
-            ov.style.setProperty('--ov-h', tr.height.toFixed(1) + 'px');
+
+        if (state.markerOverlay) {
+            state.markerOverlay.style.setProperty('--ov-left', (tr.left - cr.left).toFixed(1) + 'px');
+            state.markerOverlay.style.setProperty('--ov-top', (tr.top - cr.top).toFixed(1) + 'px');
+            state.markerOverlay.style.setProperty('--ov-w', tr.width.toFixed(1) + 'px');
+            state.markerOverlay.style.setProperty('--ov-h', tr.height.toFixed(1) + 'px');
+        }
+        if (state.rainOverlay) {
+            const tileEl = cont.closest('.track-map-content') || cont;
+            const tr2 = tileEl.getBoundingClientRect();
+            state.rainOverlay.style.setProperty('--ov-left', (tr2.left - cr.left).toFixed(1) + 'px');
+            state.rainOverlay.style.setProperty('--ov-top', (tr2.top - cr.top).toFixed(1) + 'px');
+            state.rainOverlay.style.setProperty('--ov-w', tr2.width.toFixed(1) + 'px');
+            state.rainOverlay.style.setProperty('--ov-h', tr2.height.toFixed(1) + 'px');
+            const vb = (trk.getAttribute('viewBox') || '').split(/\s+/).map(Number);
+            let rainBox = null;
+            if (vb.length === 4 && tr.width > 0) {
+                const s = tr.width / vb[2];
+                rainBox = [vb[0] - (tr.left - tr2.left) / s, vb[1] - (tr.top - tr2.top) / s, tr2.width / s, tr2.height / s];
+                state.rainOverlay.setAttribute('viewBox', rainBox.join(' '));
+            }
+            if (state.rainCanvas) {
+                for (const [k, v] of [['--ov-left', tr2.left - cr.left], ['--ov-top', tr2.top - cr.top],
+                                      ['--ov-w', tr2.width], ['--ov-h', tr2.height]]) {
+                    state.rainCanvas.style.setProperty(k, v.toFixed(1) + 'px');
+                }
+            }
+            if (state.rainRenderer) {
+                state.rainRenderer.setView(rainBox ? {
+                    width: tr2.width, height: tr2.height, viewBox: rainBox, matrix: state.centrelineMatrix,
+                } : null);
+            }
         }
     }
 
-    // Weather module hands us the server-built contour <g> body; it goes on the rain layer, whose
-    // group already carries the track-root transform. Buffer if the track SVG hasn't mounted yet.
-    function setRainContours(svg) {
-        if (!state.rainGroup) { state.pendingRain = svg || ''; return; }
-        state.rainGroup.innerHTML = svg || '';
+    function trackMapVisible() {
+        if (typeof document !== 'undefined' && document.hidden) return false;
+        const cont = document.getElementById('trackMap');
+        if (!cont) return false;
+        const tileEl = cont.closest('.track-map-content') || cont;
+        const r = tileEl.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+    }
+
+    function buildRainRenderer(container) {
+        if (state.rainRenderer) state.rainRenderer.destroy();
+        state.rainRenderer = null;
+        state.rainCanvas = null;
+        const RD = window.RainDroplets;
+        if (!RD || typeof requestAnimationFrame !== 'function') return;
+        const canvas = document.createElement('canvas');
+        canvas.setAttribute('class', 'track-rain-canvas');
+        canvas.setAttribute('aria-hidden', 'true');
+        container.appendChild(canvas);
+        state.rainCanvas = canvas;
+        state.rainRenderer = RD.createRenderer({
+            canvas,
+            raf: (fn) => requestAnimationFrame(fn),
+            caf: (h) => cancelAnimationFrame(h),
+            isVisible: trackMapVisible,
+            dpr: window.devicePixelRatio || 1,
+        });
+        state.rainRenderer.setRain(state.trackRain);
+    }
+
+    function setTrackRain(trackRain) {
+        state.trackRain = trackRain && typeof trackRain === 'object' ? trackRain : null;
+        if (state.rainRenderer) state.rainRenderer.setRain(state.trackRain);
+    }
+
+    if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', () => {
+            if (state.rainRenderer) state.rainRenderer.refresh();
+        });
+    }
+    if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('pagehide', () => {
+            if (state.rainRenderer) state.rainRenderer.destroy();
+            state.rainRenderer = null;
+        });
     }
 
     function updateCarMarker(num, x, y) {
-        // Card 55: a retired / stopped car has no marker on the map. Drop any
-        // existing one and ignore further position updates for it.
         const status = state.driverStatus[num];
         if (status === 'RET' || status === 'STOP') {
             removeCarMarker(num);
             return;
         }
         const info = state.driverInfo[num] || {};
-        const color = info.color || DEFAULT_CAR_COLOR;
+        const color = info.color || F1Unleashed.colors.defaultCar;
         const tla = info.tla || num;
 
         let marker = state.carMarkers[num];
@@ -237,74 +514,40 @@
         text.setAttribute('font-size', state.markerFontSize);
         text.setAttribute('text-anchor', 'middle');
         text.setAttribute('dominant-baseline', 'central');
-        text.setAttribute('transform', `scale(1, -1) rotate(${state.rotation || 0})`);
         text.textContent = tla;
         g.appendChild(text);
 
         return g;
     }
 
-    // =========================================================================
-    // Mini-map — zoomed clone of the track map for the race dashboard (card J3V1CFdS)
-    // =========================================================================
-    // A cloned track SVG whose viewBox is a zoomed window that follows the "chaser" driver, so it
-    // stays centered on them while showing every nearby car marker + the same yellow-flag/track-
-    // status colouring as the main map (mirrored each frame). Only the markers are drawn smaller so
-    // they don't blow up with the zoom. No rotation, no weather overlay.
-    const MINI_ZOOM = 10;              // pan zoom (px-per-user = MINI_ZOOM × meet-fit scale)
-    const MINI_MARKER_SCALE = 0.15;    // marker size (F1 radius) — small so the GPS trail shows the racing line
-    const MINI_SMOOTH = 0.18;          // pan-centre low-pass (0..1) — damps GPS jitter at high zoom
-    // The mini-map follows the chaser by TRANSLATING one GPU-composited wrapper (.mini-pan)
-    // that carries two layers, rather than reframing the SVG viewBox each frame (which forced a
-    // full re-raster of the track strokes at high zoom, 60×/s). (card pCsVZRlp)
-    //   trackSvg   — track paths + flag colouring; rasterised once, only ever panned.
-    //   markerSvg  — transparent overlay sharing the same viewBox + F1→user matrix; only this
-    //                layer repaints when cars move (a few dots), so per-frame cost is tiny.
+    const MINI_ZOOM = 10;
+    const MINI_MARKER_STROKE_PX = 1;
+    const MINI_SMOOTH = 0.18;
     const _mini = { container: null, pan: null, trackSvg: null, markerSvg: null, markerGroup: null,
-                    markers: {}, focus: null, vb: null, matrix: null, s: 0, cw: 0, ch: 0,
-                    pending: null, sm: {}, warnEl: null, ro: null };
-    // Latest position/telemetry-outage warning (mirrors the main map's #trackPosWarning).
-    let _posWarn = { active: false, red: false, msg: '' };
+                    markers: {}, focus: null, vb: null, s: 0, cw: 0, ch: 0,
+                    pending: null, sm: {}, ro: null };
 
     const SVGNS = 'http://www.w3.org/2000/svg';
 
     function mountMini(container) {
         if (!container) return;
-        if (!state.trackSvg) { _mini.pending = container; return; }   // SVG not loaded yet → retry on load
+        if (!state.trackSvg) { _mini.pending = container; return; }
         _mini.pending = null;
-        // The mini follows a car at high zoom, so it keeps the authored (non-square) frame — the
-        // main map's square reframe (for rain) would just change its crop aspect. (card zdXIoU5O)
         const vbStr = state.origViewBox || state.trackSvg.getAttribute('viewBox') || '0 0 100 100';
         const vb = vbStr.split(/\s+/).map(Number);
 
-        // Track layer — clone of the main map, paths + flag colouring only (markers stripped).
         const trackSvg = state.trackSvg.cloneNode(true);
-        trackSvg.classList.add('mini-map', 'mini-track-layer');   // .mini-map scopes track styling
-        trackSvg.setAttribute('viewBox', vbStr);                  // undo the main map's square reframe
+        trackSvg.classList.add('mini-map', 'mini-track-layer');
+        trackSvg.setAttribute('viewBox', vbStr);
         const oldMarkers = trackSvg.querySelector('#car-markers');
-        if (oldMarkers) oldMarkers.remove();   // markers live on the overlay layer now
-        // The clone inherits the main map's F1-unit stroke-widths, which render far heavier at the
-        // mini zoom. Set the centre line explicitly. (state.markerStrokeWidth === f1PerPx.)
-        trackSvg.querySelectorAll('.track').forEach(el =>
-            el.setAttribute('stroke-width', (5 * state.markerStrokeWidth).toFixed(1)));
+        if (oldMarkers) oldMarkers.remove();
 
-        // Constant F1-coords → SVG-user-space matrix (track-root transform); the original markers
-        // were children of track-root, so this maps a car's (x,y) into the viewBox coordinate system.
-        const root = trackSvg.querySelector('#track-root');
-        const matrix = (root && root.transform.baseVal.numberOfItems)
-            ? root.transform.baseVal.consolidate().matrix : null;
-
-        // Marker overlay — transparent, same viewBox + same F1→user matrix as the track layer, so
-        // markers land at identical pixels. Redrawing markers here never touches the track layer.
         const markerSvg = document.createElementNS(SVGNS, 'svg');
         markerSvg.setAttribute('viewBox', vb.join(' '));
         markerSvg.setAttribute('class', 'mini-marker-layer');
         const markerGroup = document.createElementNS(SVGNS, 'g');
-        if (matrix) markerGroup.setAttribute('transform',
-            `matrix(${matrix.a} ${matrix.b} ${matrix.c} ${matrix.d} ${matrix.e} ${matrix.f})`);
         markerSvg.appendChild(markerGroup);
 
-        // Both layers ride on one wrapper — the single GPU-composited element we translate.
         const pan = document.createElement('div');
         pan.className = 'mini-pan';
         pan.appendChild(trackSvg);
@@ -313,54 +556,32 @@
 
         _mini.container = container; _mini.pan = pan; _mini.trackSvg = trackSvg;
         _mini.markerSvg = markerSvg; _mini.markerGroup = markerGroup; _mini.markers = {};
-        _mini.vb = vb; _mini.matrix = matrix;
+        _mini.vb = vb;
 
-        layoutMini();                                  // size the pan to the zoomed track extent
+        layoutMini();
         if (_mini.ro) _mini.ro.disconnect();
-        _mini.ro = new ResizeObserver(layoutMini);     // re-derive px scale when the cell resizes
+        _mini.ro = new ResizeObserver(layoutMini);
         _mini.ro.observe(container);
-        applyMiniWarning();   // reflect any active outage immediately (e.g. mounted mid-outage)
     }
 
-    // Derive the px-per-user scale from the current cell size and size the pan wrapper to the
-    // full zoomed track (so its raster is crisp; renderMini only ever translates it after).
     function layoutMini() {
         if (!_mini.pan || !_mini.vb) return;
         const cw = _mini.container.clientWidth, ch = _mini.container.clientHeight;
         if (!cw || !ch) return;
         const vw = _mini.vb[2], vh = _mini.vb[3];
-        const s = MINI_ZOOM * Math.min(cw / vw, ch / vh);   // mirrors the old viewBox 'meet' crop
+        const s = MINI_ZOOM * Math.min(cw / vw, ch / vh);
         _mini.cw = cw; _mini.ch = ch; _mini.s = s;
+        const unit = 1 / s;
+        setLineWidths(_mini.trackSvg, unit, true);
+        for (const num in _mini.markers) styleMiniMarker(_mini.markers[num], unit);
         _mini.pan.style.setProperty('--mini-w', (vw * s).toFixed(1) + 'px');
         _mini.pan.style.setProperty('--mini-h', (vh * s).toFixed(1) + 'px');
     }
-    // When a position/telemetry outage is active, hide the mini-map and show the SAME warning
-    // message the main track map shows (server dataHealth → updatePosWarning).
-    function applyMiniWarning() {
-        if (!_mini.pan || !_mini.container) return;
-        if (!_mini.warnEl) {
-            const w = document.createElement('div');
-            w.className = 'pos-warning mini-pos-warning';
-            w.hidden = true;
-            w.innerHTML =
-                `<svg class="pos-warning-icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path class="pos-warning-tri" d="M12 3 L22.5 21 L1.5 21 Z"/>
-                    <rect class="pos-warning-excl" x="11" y="9" width="2" height="6" rx="1"/>
-                    <circle class="pos-warning-excl" cx="12" cy="18" r="1.2"/>
-                </svg><span class="pos-warning-msg"></span>`;
-            _mini.container.appendChild(w);
-            _mini.warnEl = w;
-        }
-        _mini.warnEl.hidden = !_posWarn.active;
-        _mini.warnEl.classList.toggle('red', _posWarn.red);
-        _mini.warnEl.querySelector('.pos-warning-msg').textContent = _posWarn.msg;
-        _mini.pan.style.display = _posWarn.active ? 'none' : '';
-    }
+
     function unmountMini() {
         if (_mini.ro) { _mini.ro.disconnect(); _mini.ro = null; }
         if (_mini.container) _mini.container.innerHTML = '';
-        _mini.container = _mini.pan = _mini.trackSvg = _mini.markerSvg = _mini.markerGroup =
-            _mini.matrix = _mini.warnEl = null;
+        _mini.container = _mini.pan = _mini.trackSvg = _mini.markerSvg = _mini.markerGroup = null;
         _mini.vb = null; _mini.markers = {}; _mini.sm = {};
     }
     function setMiniFocus(num) {
@@ -371,20 +592,24 @@
         const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         g.setAttribute('class', 'car-marker');
         const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-        circle.setAttribute('r', state.markerRadius * MINI_MARKER_SCALE);   // smaller relative to the track
         circle.setAttribute('fill', color);
         circle.setAttribute('stroke', '#ffffff');
-        circle.setAttribute('stroke-width', state.markerStrokeWidth * MINI_MARKER_SCALE);
         g.appendChild(circle);
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         text.setAttribute('fill', getContrastColor(color));
-        text.setAttribute('font-size', state.markerFontSize * MINI_MARKER_SCALE);
         text.setAttribute('text-anchor', 'middle');
         text.setAttribute('dominant-baseline', 'central');
-        text.setAttribute('transform', `scale(1, -1) rotate(${state.rotation || 0})`);
         text.textContent = tla;
         g.appendChild(text);
+        styleMiniMarker(g, _mini.s ? 1 / _mini.s : 1);
         return g;
+    }
+    function styleMiniMarker(g, unit) {
+        const circle = g.querySelector('circle'), text = g.querySelector('text');
+        const radiusPx = cssPx('--mini-marker-radius-px', 15.625);
+        circle.setAttribute('r', (radiusPx * unit).toFixed(3));
+        circle.setAttribute('stroke-width', (MINI_MARKER_STROKE_PX * unit).toFixed(3));
+        text.setAttribute('font-size', (radiusPx * 0.9 * unit).toFixed(3));
     }
     function removeMiniMarker(num) {
         const m = _mini.markers[num];
@@ -394,17 +619,15 @@
         const info = state.driverInfo[num] || {};
         let m = _mini.markers[num];
         if (!m && _mini.markerGroup) {
-            m = createMiniMarker(info.color || DEFAULT_CAR_COLOR, info.tla || num);
+            m = createMiniMarker(info.color || F1Unleashed.colors.defaultCar, info.tla || num);
             _mini.markers[num] = m; _mini.markerGroup.appendChild(m);
         }
         if (m) m.setAttribute('transform', `translate(${x.toFixed(1)}, ${y.toFixed(1)})`);
     }
 
-    // Low-pass a car's interpolated position into its persistent smoothed point (_mini.sm[num]).
-    // At high zoom the GPS sample-boundary kinks magnify into jitter, so EVERY marker is smoothed —
-    // not just the focus — otherwise the others shake against the (smooth) focus-anchored frame.
     function miniSmoothed(num, t) {
-        const p = interpAt(posBuf[num], t);
+        const p = markerXYAt(posBuf[num], t);
+        if (!p) return null;
         const s = _mini.sm[num];
         if (!s) { _mini.sm[num] = { x: p.x, y: p.y }; return _mini.sm[num]; }
         s.x += MINI_SMOOTH * (p.x - s.x);
@@ -419,69 +642,52 @@
             const st = state.driverStatus[num];
             if (st === 'RET' || st === 'STOP') { removeMiniMarker(num); delete _mini.sm[num]; continue; }
             const s = miniSmoothed(num, t);
+            if (!s) continue;
             updateMiniMarker(num, s.x, s.y);
         }
         for (const num in _mini.markers) if (!posBuf[num]) { removeMiniMarker(num); delete _mini.sm[num]; }
-        // Follow the chaser: pan both layers so the focus car's SAME smoothed point lands dead-centre
-        // (marker + frame read the identical value → zero swim). This is a CSS translate on the
-        // wrapper — composited, no re-raster — unlike the old per-frame viewBox reframe.
         const fp = _mini.focus && _mini.sm[_mini.focus];
-        if (fp && _mini.matrix && _mini.s) {
-            const M = _mini.matrix;
-            const ux = M.a * fp.x + M.c * fp.y + M.e;   // focus car in viewBox user-space
-            const uy = M.b * fp.x + M.d * fp.y + M.f;
-            const tx = _mini.cw / 2 - (ux - _mini.vb[0]) * _mini.s;   // px shift to centre it
-            const ty = _mini.ch / 2 - (uy - _mini.vb[1]) * _mini.s;
+        if (fp && _mini.s) {
+            const tx = _mini.cw / 2 - (fp.x - _mini.vb[0]) * _mini.s;
+            const ty = _mini.ch / 2 - (fp.y - _mini.vb[1]) * _mini.s;
             _mini.pan.style.setProperty('--mtx', tx.toFixed(2) + 'px');
             _mini.pan.style.setProperty('--mty', ty.toFixed(2) + 'px');
         }
         syncMiniFlags();
     }
 
-    // Mirror the main map's track-status flash + yellow-flag sectors onto the clone.
     function syncMiniFlags() {
         if (!_mini.trackSvg || !state.trackSvg) return;
-        ['#track-outline', '#track-sectors'].forEach(sel => {
-            const a = state.trackSvg.querySelector(sel), b = _mini.trackSvg.querySelector(sel);
-            if (!a || !b) return;
+        const a = state.trackSvg.querySelector('g.track'), b = _mini.trackSvg.querySelector('g.track');
+        if (a && b) {
             b.classList.toggle('flag-blink', a.classList.contains('flag-blink'));
+            b.classList.toggle('flag-solid', a.classList.contains('flag-solid'));
             const col = a.style.getPropertyValue('--flag-color');
             if (col) b.style.setProperty('--flag-color', col);
+        }
+        const yellowSectors = new Set();
+        state.trackSvg.querySelectorAll('.marshall-sector-outline.sector-yellow-outline').forEach(p => {
+            const label = p.getAttribute('data-sector');
+            if (label) yellowSectors.add(label);
         });
-        const yellow = new Set();
-        state.trackSvg.querySelectorAll('[data-sector].sector-yellow')
-            .forEach(e => yellow.add(e.getAttribute('data-sector')));
-        _mini.trackSvg.querySelectorAll('[data-sector]').forEach(p => {
-            p.classList.toggle('sector-yellow', yellow.has(p.getAttribute('data-sector')));
+        _mini.trackSvg.querySelectorAll('.marshall-sector-outline, .marshall-sector').forEach(p => {
+            const on = yellowSectors.has(p.getAttribute('data-sector'));
+            p.classList.toggle(p.classList.contains('marshall-sector') ? 'sector-yellow' : 'sector-yellow-outline', on);
         });
     }
 
-    // =========================================================================
-    // Track Flashing
-    // =========================================================================
-
-    // Generation counter so a new track-status flash cancels any in-flight
-    // blink or solid-hold callbacks left over from a previous one.
     let _flashGen = 0;
 
     function clearTrackColour() {
         if (!state.trackSvg) return;
-        const outline = state.trackSvg.querySelector('#track-outline');
-        const sectors = state.trackSvg.querySelector('#track-sectors');
-        [outline, sectors].filter(Boolean).forEach(el => el.classList.remove('flag-blink'));
+        const group = state.trackSvg.querySelector('g.track');
+        if (group) group.classList.remove('flag-blink', 'flag-solid');
     }
 
     function flashTrack(color, pulses, onMs, offMs, holdSolid) {
-        // Generic blink: `pulses` on-cycles of length `onMs`, each followed by
-        // an off-cycle of `offMs`. When `holdSolid` is true the colour is
-        // re-applied after the final pulse and LEFT ON (solid) until the next
-        // track-status change clears it — keeps the map solid red under a red
-        // flag and solid yellow under SC/VSC. (.flag-blink only sets the
-        // stroke colour; there's no CSS animation, so leaving it on = solid.)
         if (!state.trackSvg) return;
-        const outline = state.trackSvg.querySelector('#track-outline');
-        const sectors = state.trackSvg.querySelector('#track-sectors');
-        const elements = [outline, sectors].filter(Boolean);
+        const group = state.trackSvg.querySelector('g.track');
+        const elements = [group].filter(Boolean);
         if (!elements.length) return;
 
         const gen = ++_flashGen;
@@ -493,13 +699,21 @@
                 el.classList.add('flag-blink');
             });
         };
+        const applySolid = () => {
+            if (gen !== _flashGen) return;
+            elements.forEach(el => {
+                el.style.setProperty('--flag-color', color);
+                el.classList.remove('flag-blink');
+                el.classList.add('flag-solid');
+            });
+        };
         const clear = () => {
             if (gen !== _flashGen) return;
             elements.forEach(el => el.classList.remove('flag-blink'));
         };
         function on() {
             if (gen !== _flashGen) return;
-            if (remaining <= 0) { if (holdSolid) apply(); return; }
+            if (remaining <= 0) { if (holdSolid) applySolid(); return; }
             apply();
             setTimeout(off, onMs);
         }
@@ -508,54 +722,79 @@
             clear();
             remaining--;
             if (remaining > 0) setTimeout(on, offMs);
-            else if (holdSolid) setTimeout(apply, offMs);
+            else if (holdSolid) setTimeout(applySolid, offMs);
         }
         on();
     }
 
-    // =========================================================================
-    // Handlers
-    // =========================================================================
-
-    // --- smooth marker motion (position interpolation) ---
-    // Markers used to snap to each ~3.7Hz position sample. Instead, buffer samples per
-    // car and, each animation frame, render the car at (playback clock − LAG) linearly
-    // interpolated between its two bracketing samples — so it glides between them over
-    // their real time gap. The small lag guarantees the "next" sample is already here.
     const POS_LAG_MS = 500;
-    const posBuf = {};                       // num -> [{t, x, y}] ascending by t (t = ms from session start)
+    const posBuf = {};
 
-    function handlePosition(data, offsetMs) {
-        // The bus passes the message offset (ms from session start) as the 2nd arg — a
-        // NUMBER, not a Date (tiles read the live clock from messageBus.clockTime). Use it
-        // directly as the sample timestamp; renderNowMs is the same ms-from-start frame.
+    function handlePosition(topic, data, offsetMs) {
         if (!data || typeof data !== 'object' || offsetMs == null) return;
-        for (const [num, coords] of Object.entries(data)) {
-            if (!Array.isArray(coords) || coords.length < 2) continue;
-            const buf = posBuf[num] || (posBuf[num] = []);
-            if (buf.length && offsetMs <= buf[buf.length - 1].t) continue;   // dup / out-of-order guard
-            buf.push({ t: offsetMs, x: coords[0], y: coords[1] });
+        const num = topic.split(':')[1];
+        if (!num) return;
+        const dp = Number.isFinite(data.dp) ? data.dp : data.mdp;
+        if (data.valid === false || (!data.far && (typeof dp !== 'number' || !Number.isFinite(dp)))) {
+            removeCarMarker(num);
+            delete posBuf[num];
+            return;
         }
+        const buf = posBuf[num] || (posBuf[num] = []);
+        if (buf.length && offsetMs <= buf[buf.length - 1].t) return;
+        const sample = { t: offsetMs, x: data.x, y: data.y, dp };
+        if (!Number.isFinite(data.dp)) sample.offBand = true;
+        buf.push(sample);
     }
+
+    let _clockAnchorWallMs = null, _clockAnchorVal = null;
 
     function renderNowMs() {
         const ct = messageBus.clockTime, st = messageBus.startTime;
         if (!ct || !st) return null;
-        return (ct.getTime() - st.getTime()) - POS_LAG_MS;
+        const ctMs = ct.getTime();
+        if (ctMs !== _clockAnchorVal) {
+            _clockAnchorVal = ctMs;
+            _clockAnchorWallMs = performance.now();
+        }
+        let extrapolated = ctMs;
+        if (messageBus.isPlaying) {
+            extrapolated += (performance.now() - _clockAnchorWallMs) * (messageBus.speed || 1);
+        }
+        return (extrapolated - st.getTime()) - POS_LAG_MS;
     }
 
-    function interpAt(buf, t) {
-        if (t <= buf[0].t) return buf[0];
+    function interpDpAt(buf, t) {
+        if (t <= buf[0].t) return buf[0].dp;
         const last = buf[buf.length - 1];
-        if (t >= last.t) return last;                     // clamp — no next sample yet
+        if (t >= last.t) return last.dp;
         for (let i = buf.length - 1; i > 0; i--) {
             const a = buf[i - 1], b = buf[i];
             if (a.t <= t) {
                 const f = (t - a.t) / (b.t - a.t);
-                return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f };
+                let delta = b.dp - a.dp;
+                if (delta > 50) delta -= 100;
+                else if (delta < -50) delta += 100;
+                return ((a.dp + delta * f) % 100 + 100) % 100;
             }
         }
-        return buf[0];
+        return buf[0].dp;
+    }
+
+    function sampleXY(sample) {
+        const own = sample.offBand ? carToXY(sample.x, sample.y) : null;
+        return own || (Number.isFinite(sample.dp) ? dpToXY(sample.dp) : null);
+    }
+
+    function markerXYAt(buf, t) {
+        const next = buf.findIndex((s) => s.t > t);
+        const a = buf[next < 0 ? buf.length - 1 : Math.max(next - 1, 0)];
+        const b = next > 0 ? buf[next] : a;
+        if (!a.offBand && !b.offBand) return dpToXY(interpDpAt(buf, t));
+        const p = sampleXY(a), q = sampleXY(b);
+        if (!p || !q) return null;
+        const f = b.t > a.t ? (t - a.t) / (b.t - a.t) : 0;
+        return { x: p.x + f * (q.x - p.x), y: p.y + f * (q.y - p.y) };
     }
 
     function animateMarkers() {
@@ -564,34 +803,36 @@
             for (const num in posBuf) {
                 const buf = posBuf[num];
                 if (!buf.length) continue;
-                const p = interpAt(buf, t);
-                updateCarMarker(num, p.x, p.y);
-                while (buf.length >= 2 && buf[1].t <= t) buf.shift();   // drop passed, keep the lo bracket
+                const xy = markerXYAt(buf, t);
+                if (xy) updateCarMarker(num, xy.x, xy.y);
+                while (buf.length >= 2 && buf[1].t <= t) buf.shift();
             }
-            renderMini(t);   // race dashboard mini-map (no-op unless mounted)
+            renderMini(t);
         }
         requestAnimationFrame(animateMarkers);
     }
     requestAnimationFrame(animateMarkers);
+
+    function paintMarker(marker, { tla, color }) {
+        marker.querySelector('circle').setAttribute('fill', color);
+        const text = marker.querySelector('text');
+        text.setAttribute('fill', getContrastColor(color));
+        text.textContent = tla;
+    }
 
     function handleDriverList(data) {
         if (!data || typeof data !== 'object') return;
         for (const [num, info] of Object.entries(data)) {
             state.driverInfo[num] = {
                 tla: info.tla || num,
-                color: info.color || DEFAULT_CAR_COLOR,
+                color: info.color || F1Unleashed.colors.defaultCar,
             };
+            for (const marker of [state.carMarkers[num], _mini.markers[num]]) {
+                if (marker) paintMarker(marker, state.driverInfo[num]);
+            }
         }
     }
 
-    // Server emits trackStatus {status, message}. Flash once per colour
-    // change (the server re-emits on message changes too, e.g. SC DEPLOYED
-    // -> SC IN THIS LAP, which maps to the same colour and must not re-flash):
-    //   red       → blink red 2×, then SOLID red until green
-    //   sc / vsc  → blink yellow 2×, then SOLID yellow until the period ends
-    //   green     → blink green 1× (1 s on), clears any solid hold
-    // SC↔VSC share the yellow colour, so the guard keeps the solid hold across
-    // that transition; chequered/finished/inactive clear the hold (colour=null).
     const FLASH_COLOUR = { green: 'green', red: 'red', sc: 'yellow', vsc: 'yellow' };
 
     function handleTrackStatus(data) {
@@ -599,14 +840,19 @@
         const colour = FLASH_COLOUR[data.status] || null;
         if (colour === state.lastFlashColour) return;
         state.lastFlashColour = colour;
-        // Cancel any in-flight blink / solid-hold and clear the held colour
-        // before applying the new status.
         _flashGen++;
         clearTrackColour();
+        const blinkMs = cssPx('--flag-blink-ms', 500);
+        const blinkCount = cssPx('--flag-blink-count', 2);
+        if (messageBus.restoring) {
+            if (data.status === 'red') flashTrack('var(--flag-red)', 0, blinkMs, blinkMs, true);
+            else if (colour === 'yellow') flashTrack('var(--flag-yellow)', 0, blinkMs, blinkMs, true);
+            return;
+        }
         if (data.status === 'red') {
-            flashTrack('#e10600', 2, 500, 500, true);
+            flashTrack('var(--flag-red)', blinkCount, blinkMs, blinkMs, true);
         } else if (data.status === 'sc' || data.status === 'vsc') {
-            flashTrack('#ffd700', 2, 500, 500, true);
+            flashTrack('var(--flag-yellow)', blinkCount, blinkMs, blinkMs, true);
         } else if (data.status === 'green') {
             flashTrack('#00ff00', 1, 1000, 0, false);
         }
@@ -614,45 +860,17 @@
 
     function handleYellowFlag(data) {
         if (!state.trackSvg) return;
-        // Clear all sector highlights
-        state.trackSvg.querySelectorAll('[data-sector]').forEach(p => {
-            p.classList.remove('sector-yellow');
+        const sectors = new Set(Array.isArray(data) ? data.map(n => String(n)) : []);
+        state.trackSvg.querySelectorAll('.marshall-sector-outline, .marshall-sector').forEach(p => {
+            const match = (p.getAttribute('data-sector') || '').match(/\d+/);
+            p.classList.toggle(p.classList.contains('marshall-sector') ? 'sector-yellow' : 'sector-yellow-outline', !!match && sectors.has(match[0]));
         });
-        // Highlight flagged sectors
-        if (Array.isArray(data)) {
-            for (const sector of data) {
-                state.trackSvg.querySelectorAll(`[data-sector="${sector}"]`).forEach(p => {
-                    p.classList.add('sector-yellow');
-                });
-            }
-        }
     }
 
-    // The circuit comes from the server (SessionInfo.Meeting.Circuit.ShortName,
-    // normalised to the SVG basename, e.g. "Monte_Carlo"). On connect/seek
-    // the latest trackCircuit row is restored, so this fires before drawing.
-    function updatePosWarning(health) {
-        const el = document.getElementById('trackPosWarning');
-        const msg = document.getElementById('trackPosWarningMsg');
-        if (!el || !msg) return;
-        const posRed = !!(health && health.position && health.position.level === 'red');
-        const telRed = !!(health && health.telemetry && health.telemetry.level === 'red');
-        if (posRed && telRed) {
-            el.classList.add('red');
-            msg.textContent = 'Telemetry and position data unavailable. Data is unreliable';
-            el.hidden = false;
-            _posWarn = { active: true, red: true, msg: msg.textContent };
-        } else if (posRed || telRed) {
-            el.classList.remove('red');
-            msg.textContent = 'Position data unavailable. Track position estimated from telemetry';
-            el.hidden = false;
-            _posWarn = { active: true, red: false, msg: msg.textContent };
-        } else {
-            el.hidden = true;
-            _posWarn = { active: false, red: false, msg: '' };
-        }
-        applyMiniWarning();   // hide the mini-map + show the same message during an outage
-    }
+    messageBus.on('session:loaded', (d) => {
+        state.year = (d && d.year) || null;
+        state.cacheKey = (d && d.cacheKey) || null;
+    });
 
     messageBus.on('trackCircuit', (name) => {
         if (name && !state.location) {
@@ -660,20 +878,35 @@
         }
     });
 
-    messageBus.on('position', handlePosition);
+    messageBus.on('trackCalibration', (data) => {
+        if (data && ['rotation_deg', 'scale', 'tx', 'ty'].every((k) => Number.isFinite(data[k]))) {
+            state.calibration = data;
+        }
+        if (data && typeof data.northHeadingDeg === 'number') {
+            state.northHeadingDeg = data.northHeadingDeg;
+            updateCompassHeading(data.northHeadingDeg);
+        }
+    });
+
+    messageBus.on('trackMapBuild', (data) => {
+        if (!data || data.state !== 'idle') return;
+        if (state.trackSvg || state.mapFetchInFlight || !state.location || !state.year || !state.cacheKey) return;
+        fetchTrackMap(MAP_FETCH_MAX_RETRIES);
+    });
+
+    messageBus.on('trackGeometry', (data) => {
+        if (data && data.url) fetchTrackMapFromUrl(data.url);
+    });
+
+    messageBus.on('trackMetadata', (data) => {
+        if (data && data.url) fetchTrackMetadataFromUrl(data.url);
+    });
+
+    messageBus.on('livePosition:', handlePosition);
     messageBus.on('driverList', handleDriverList);
     messageBus.on('trackStatus', handleTrackStatus);
     messageBus.on('yellowFlag', handleYellowFlag);
 
-    // Position-data warning driven by the server's dataHealth: yellow when the GPS
-    // OR telemetry feed is down (position is being estimated from telemetry); red
-    // when BOTH are down (nothing to estimate from → unreliable).
-    messageBus.on('dataHealth', updatePosWarning);
-    messageBus.on('state:reset', () => updatePosWarning(null));
-
-    // Driver status — remove a car's marker the moment it retires / stops
-    // (card 55). The position feed may keep emitting after RET/STOP, so
-    // updateCarMarker also guards on this to avoid re-creating it.
     messageBus.on('driverStatus:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num) return;
@@ -682,32 +915,28 @@
     });
 
     messageBus.on('state:reset', () => {
-        // Clear car markers on seek
         if (state.carMarkersGroup) {
             state.carMarkersGroup.innerHTML = '';
             state.carMarkers = {};
         }
-        // Reset status too — restore re-applies it up to the seek point, so a
-        // backward seek before a RET/STOP correctly re-shows that car (card 55).
+        for (const num in _mini.markers) removeMiniMarker(num);
         state.driverStatus = {};
         for (const k in posBuf) delete posBuf[k];
-        // Cancel any in-flight track-status flash + clear a held-solid colour, so a
-        // seek to before the first status doesn't leave the map stuck solid red/
-        // yellow (restore re-emits the correct trackStatus at the target). (MXck3xpg)
         _flashGen++;
         clearTrackColour();
-        // The mini-map keeps a per-car low-pass smoothed point; clear it too, or
-        // a seek GLIDES the markers from their pre-seek spot to the new position
-        // instead of snapping. First post-seek frame then re-seeds it directly.
+        state.lastFlashColour = null;
         _mini.sm = {};
         if (state.trackSvg) {
-            state.trackSvg.querySelectorAll('[data-sector]').forEach(p => {
-                p.classList.remove('sector-yellow', 'sector-double-yellow');
+            state.trackSvg.querySelectorAll('.marshall-sector-outline, .marshall-sector').forEach(p => {
+                p.classList.remove('sector-yellow-outline', 'sector-yellow');
             });
         }
     });
 
-    // Race dashboard drives a zoomed mini-map instance through this interface (card J3V1CFdS).
-    window.F1TrackMap = { mountMini, setMiniFocus, unmountMini, setRainContours };
+    function repositionCompass() {
+        if (typeof state.northHeadingDeg === 'number') updateCompassHeading(state.northHeadingDeg);
+    }
+
+    F1Unleashed.tiles.trackMap = { mountMini, setMiniFocus, unmountMini, setTrackRain, repositionCompass, positionBuffers: posBuf, getTrackMetadata: () => state.trackMetadata };
 
 })();

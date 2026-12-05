@@ -1,15 +1,4 @@
-"""WB-7 — HTTP-level (WebSocket) contract tests for
-app/routers/livetiming_stream.py.
-
-The real SessionEngine needs a live SignalR connection or a populated
-session cache dir + preprocessor pass to construct — not something to
-fake convincingly at the HTTP layer without an integration-style fixture
-(out of scope for this pass; noted in test-plan.md). Instead we mock
-`session_manager` (the module-level singleton the router imports) with a
-lightweight fake engine, and exercise the router's own connect/command/
-error-handling logic — which is the part that is actually router
-behavior, as opposed to SessionEngine's.
-"""
+"""Router livetiming stream http."""
 import unittest
 from unittest import mock
 
@@ -24,7 +13,7 @@ class FakeEngine:
         self.commands = []
         self.client_id = 7
 
-    async def add_client(self, ws):
+    async def add_client(self, ws, start_at_zero: bool = False):
         return self.client_id
 
     async def handle_command(self, cmd):
@@ -47,8 +36,6 @@ class WebsocketSessionEndpoint(unittest.TestCase):
                 ws.close()
         self.assertEqual(len(fake_engine.commands), 1)
         self.assertEqual(fake_engine.commands[0]["cmd"], "play")
-        # The router stamps the originating websocket onto the command so the
-        # engine can address per-client replies.
         self.assertIn("_ws", fake_engine.commands[0])
 
     def test_non_object_command_is_ignored_not_fatal(self):
@@ -56,10 +43,9 @@ class WebsocketSessionEndpoint(unittest.TestCase):
         with mock.patch.object(stream_router.session_manager, "get_or_create",
                                 mock.AsyncMock(return_value=fake_engine)):
             with self.client.websocket_connect("/api/v1/livetiming/ws/2026_Spa_Race") as ws:
-                ws.send_text("[1, 2, 3]")   # valid JSON, but not an object
+                ws.send_text("[1, 2, 3]")
                 ws.send_json({"cmd": "pause"})
                 ws.close()
-        # The list command must be dropped silently; only the valid one reaches the engine.
         self.assertEqual(len(fake_engine.commands), 1)
         self.assertEqual(fake_engine.commands[0]["cmd"], "pause")
 

@@ -1,0 +1,190 @@
+{
+ "comment_for_reviewers": "Old window or lexical name to the leaf spellings accepted under window.F1Unleashed. The implementer proposes the final layout in namespace-map.md (D8); any edit here is a finding to report with a reason.",
+ "members": {
+  "messageBus": [
+   "messageBus"
+  ],
+  "SESSION_CONFIG": [
+   "config"
+  ],
+  "TEAM_COLORS": [
+   "team"
+  ],
+  "DEFAULT_CAR_COLOR": [
+   "default",
+   "defaultCar",
+   "defaultCarColor"
+  ],
+  "loadTeamColors": [
+   "loadTeamColors"
+  ],
+  "togglePlayPause": [
+   "togglePlayPause"
+  ],
+  "seekToOffset": [
+   "seekToOffset"
+  ],
+  "seekLive": [
+   "seekLive"
+  ],
+  "syncSeek": [
+   "syncSeek"
+  ],
+  "toggleMute": [
+   "toggleMute"
+  ],
+  "handleVolumeChange": [
+   "handleVolumeChange"
+  ],
+  "applyAudioDelay": [
+   "applyAudioDelay"
+  ],
+  "adjustAudioOffset": [
+   "adjustAudioOffset"
+  ],
+  "resetAudioToSync": [
+   "resetAudioToSync"
+  ],
+  "playTeamRadio": [
+   "playTeamRadio"
+  ],
+  "stopTeamRadio": [
+   "stopTeamRadio"
+  ],
+  "F1SetSpeed": [
+   "F1SetSpeed",
+   "setSpeed"
+  ],
+  "f1placeAudio": [
+   "f1placeAudio",
+   "placeAudio"
+  ],
+  "f1audioSyncDrift": [
+   "f1audioSyncDrift",
+   "audioSyncDrift",
+   "syncDrift"
+  ],
+  "f1audioAvailableNow": [
+   "f1audioAvailableNow",
+   "audioAvailableNow",
+   "availableNow"
+  ],
+  "escapeHtml": [
+   "escapeHtml"
+  ],
+  "F1_SETTINGS": [
+   "settings"
+  ],
+  "openSettings": [
+   "openSettings"
+  ],
+  "f1IsFavouriteDriver": [
+   "f1IsFavouriteDriver",
+   "isFavouriteDriver"
+  ],
+  "f1IsFavouriteTeam": [
+   "f1IsFavouriteTeam",
+   "isFavouriteTeam"
+  ],
+  "openPlayerHelp": [
+   "openPlayerHelp"
+  ],
+  "F1MapStatus": [
+   "F1MapStatus",
+   "mapStatus"
+  ],
+  "F1TrackMap": [
+   "F1TrackMap",
+   "trackMap"
+  ],
+  "F1Dashboard": [
+   "F1Dashboard",
+   "dashboard"
+  ],
+  "telemetryToggleLap": [
+   "telemetryToggleLap"
+  ],
+  "openCacheFolder": [
+   "openCacheFolder"
+  ],
+  "toggleEvent": [
+   "toggleEvent"
+  ],
+  "closeSessionPopover": [
+   "closeSessionPopover"
+  ],
+  "downloadSession": [
+   "downloadSession"
+  ],
+  "redownloadSession": [
+   "redownloadSession"
+  ],
+  "downloadAllSessions": [
+   "downloadAllSessions"
+  ],
+  "refreshCache": [
+   "refreshCache"
+  ],
+  "deleteCachedSession": [
+   "deleteCachedSession"
+  ],
+  "deleteCachedEvent": [
+   "deleteCachedEvent"
+  ],
+  "handleLogin": [
+   "handleLogin"
+  ],
+  "closeLoginModal": [
+   "closeLoginModal"
+  ]
+ },
+ "sessionPageOnly": [
+  "messageBus",
+  "SESSION_CONFIG",
+  "TEAM_COLORS",
+  "DEFAULT_CAR_COLOR",
+  "loadTeamColors",
+  "togglePlayPause",
+  "seekToOffset",
+  "seekLive",
+  "syncSeek",
+  "toggleMute",
+  "handleVolumeChange",
+  "resetAudioToSync",
+  "playTeamRadio",
+  "stopTeamRadio",
+  "F1SetSpeed",
+  "f1placeAudio",
+  "f1audioSyncDrift",
+  "f1audioAvailableNow",
+  "openPlayerHelp",
+  "F1MapStatus",
+  "F1TrackMap",
+  "F1Dashboard",
+  "telemetryToggleLap"
+ ],
+ "homePageOnly": [
+  "openCacheFolder",
+  "toggleEvent",
+  "closeSessionPopover",
+  "downloadSession",
+  "redownloadSession",
+  "downloadAllSessions",
+  "refreshCache",
+  "deleteCachedSession",
+  "deleteCachedEvent",
+  "handleLogin",
+  "closeLoginModal"
+ ],
+ "bothPages": [
+  "escapeHtml",
+  "F1_SETTINGS",
+  "openSettings",
+  "f1IsFavouriteDriver",
+  "f1IsFavouriteTeam"
+ ],
+ "lateOnSessionPages": [
+  "applyAudioDelay",
+  "adjustAudioOffset"
+ ]
+}

@@ -1,0 +1,31 @@
+{
+  "kind": "ics",
+  "ics_mode": "garbage",
+  "year": 2026,
+  "normalisers": {
+    "regex": [
+      {
+        "pattern": "127\\.0\\.0\\.1:\\d+",
+        "replace": "127.0.0.1:<PORT>"
+      },
+      {
+        "pattern": "(?s)^(curl failed \\(exit \\d+\\)) fetching .*$",
+        "replace": "\\1"
+      },
+      {
+        "pattern": "(?s)^(Content line could not be parsed into parts).*$",
+        "replace": "\\1"
+      }
+    ]
+  },
+  "expect": {
+    "changed_keys": null,
+    "events": null,
+    "exception": "ValueError",
+    "message": "Content line could not be parsed into parts",
+    "mode": "garbage",
+    "outcome": "raised",
+    "sessions": null,
+    "url": "http://127.0.0.1:<PORT>/garbage.ics"
+  }
+}

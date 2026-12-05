@@ -1,29 +1,20 @@
-"""
-Driver List Processor — driver identity (TLA, team, colour).
-
-Subscribes to: DriverList
-Emits:
-  - driverList  (driver info keyed by car number, with resolved display colour)
-
-Standings ORDER is owned by the StandingsProcessor (from live TimingData
-Position), not derived here from the mostly-static DriverList Line.
-"""
+"""Driver list processor."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from app.processing.message_bus import SessionMessageBus
 from app.processing.processors.base import Processor
-from app.processing.processors.standings_processor import TEAM_COLORS, DEFAULT_CAR_COLOR
+from app.processing.timing.standings import get_team_colors, get_default_car_color
+from app.services import season_entry_cache
 
 
 class DriverListProcessor(Processor):
-    """Extracts driver identity (TLA, team, colour) from DriverList."""
-
-    def __init__(self, bus: SessionMessageBus, session_type: str):
+    def __init__(self, bus: SessionMessageBus, session_type: str, year: Optional[int] = None):
         super().__init__(bus, session_type)
-        self._drivers: dict[str, dict] = {}   # num -> {tla, teamName, teamColour}
+        self._drivers: dict[str, dict] = {}
         self._initialized = False
+        self._year = year
 
     def subscribe(self) -> None:
         self._bus.on("DriverList", self._handle)
@@ -32,13 +23,7 @@ class DriverListProcessor(Processor):
         if not isinstance(data, dict):
             return
 
-        # F1 sends DriverList as an initial record followed by incremental
-        # updates (each containing only the changed fields per driver).
-        # We must MERGE every message — the first DriverList in a
-        # downloaded archive may carry only Tla/Line, with TeamName /
-        # TeamColour arriving in a later incremental update (canonical
-        # case observed for Canada FP1 2026).
-        info_changed = False    # tla / teamName / teamColour changed
+        info_changed = False
         for num, info in data.items():
             if not isinstance(info, dict):
                 continue
@@ -58,15 +43,28 @@ class DriverListProcessor(Processor):
 
         if not self._initialized:
             self._initialized = True
-            info_changed = True   # always emit on first message
+            info_changed = True
 
         if info_changed:
-            # Resolve the display colour server-side: F1's TeamColour when
-            # present, else the hardcoded team-colour fallback. Consumers
-            # render `color` directly instead of re-deriving it.
+            team_colors = get_team_colors()
+            default_color = get_default_car_color()
             payload = {
                 num: {**d, "color": (f"#{d['teamColour']}" if d.get("teamColour")
-                                     else TEAM_COLORS.get(num, DEFAULT_CAR_COLOR))}
+                                     else team_colors.get(num, default_color))}
                 for num, d in self._drivers.items()
             }
+            if self._year is not None:
+                for num, d in payload.items():
+                    season_entry_cache.update_driver(self._year, num, {
+                        "tla": d.get("tla"),
+                        "name": d.get("lastName"),
+                        "team": d.get("teamName"),
+                        "colour": d.get("color"),
+                        "number": num,
+                    })
+                    if d.get("teamName"):
+                        season_entry_cache.update_team(self._year, d["teamName"], {
+                            "name": d["teamName"],
+                            "colour": d.get("color"),
+                        })
             self._bus.emit("driverList", payload, clock_time)

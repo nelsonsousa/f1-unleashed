@@ -1,20 +1,16 @@
-{# Track map visualization tile #}
-{# Parameters: width (w-45, etc.), title (optional, default "Track Map") #}
-{% set tile_width = width | default('w-45') %}
+
+
+{% set tile_size_class = size_class | default('w-45') %}
 {% set tile_title = title | default('Track Map') %}
-<div class="tile {{ tile_width }}">
+<div class="tile {{ tile_size_class }}">
     <div class="tile-header">{{ tile_title }}</div>
     <div class="tile-content track-map-content">
-        {# Tomorrow.io precipitation tile — full-cover overlay behind #}
-        {# the track SVG so the radar PNG geo-aligns with the circuit. #}
+
         <div class="weather-radar-map" id="weatherRadarMap"></div>
         <div class="track-map" id="trackMap">
             <div class="loading-message" id="trackCalibrating">Loading...</div>
         </div>
-        {# Weather data overlay — sibling of #trackMap so it survives #}
-        {# the track SVG load (which does innerHTML=''). Anchor is #}
-        {# chosen dynamically by weather_radar.js to avoid overlapping #}
-        {# the track lines (corners first, then edges, then min-overlap). #}
+
         <div class="weather-overlay anchor-top-left" id="weatherOverlay">
             <div class="weather-overlay-title">
                 <span class="weather-overlay-title-text">Weather</span>
@@ -25,7 +21,7 @@
                     <span id="liveAirTemp">--</span>
                 </span>
                 <span class="weather-live-item" title="Track Temperature">
-                    <svg class="weather-live-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/></svg>
+                    <svg class="weather-live-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 21C4 21 4 15 9 12C14 9 14 3 14 3"/><path d="M12 21C12 21 12 15 17 12C22 9 22 3 22 3"/><path d="M8 21C8 21 8 15 13 12C18 9 18 3 18 3" stroke-dasharray="2.5 3"/></svg>
                     <span id="liveTrackTemp">--</span>
                 </span>
                 <span class="weather-live-item" title="Humidity">
@@ -36,25 +32,35 @@
                     <svg class="weather-live-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></svg>
                     <span id="livePressure">--</span>
                 </span>
-                <span class="weather-live-item" title="Wind">
-                    <svg class="weather-live-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9.59 4.59A2 2 0 1 1 11 8H2m10.59 11.41A2 2 0 1 0 14 16H2m15.73-8.27A2.5 2.5 0 1 1 19.5 12H2"/></svg>
-                    <span id="liveWind">--</span>
-                </span>
             </div>
             <div class="weather-forecast hidden" id="weatherForecast"></div>
         </div>
-        {# Alerts box — stacks all active track alerts (position, rain, …). Each
-           module injects/toggles its own badge here; container positions them. #}
-        <div class="track-alerts" id="trackAlerts">
-            {# Position-data warning — shown when GPS/telemetry health degrades (track_map.js). #}
-            <div class="pos-warning" id="trackPosWarning" hidden>
-                <svg class="pos-warning-icon" viewBox="0 0 24 24" aria-hidden="true">
-                    <path class="pos-warning-tri" d="M12 3 L22.5 21 L1.5 21 Z"/>
-                    <rect class="pos-warning-excl" x="11" y="9" width="2" height="6" rx="1"/>
-                    <circle class="pos-warning-excl" cx="12" cy="18" r="1.2"/>
-                </svg>
-                <span class="pos-warning-msg" id="trackPosWarningMsg"></span>
+
+        <div class="wind-overlay" id="windOverlay" hidden>
+            <svg class="wind-indicator-icon" id="windIndicatorIcon" width="16" height="34" viewBox="0 0 24 48" aria-hidden="true">
+                <path d="M12 2 L18 34 L12 28 L6 34 Z" fill="currentColor"/>
+            </svg>
+            <span class="wind-indicator-text">
+                <span id="liveWind">--</span>
+                <span id="liveWindDir" class="wind-dir-label">--</span>
+            </span>
+        </div>
+        
+        <div class="mini-radar" id="miniRadar" hidden>
+            <div class="mini-radar-view">
+                <canvas id="miniRadarCanvas" width="200" height="200"></canvas>
+                <div class="mini-radar-time" id="miniRadarTime"></div>
+                <div class="mini-radar-scale" id="miniRadarScale"></div>
             </div>
+            <div class="mini-radar-bar">
+                <button type="button" class="mini-radar-btn" id="miniRadarClock" data-act="clock" title="Jump to now and pause" aria-label="Jump to now and pause"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+                <button type="button" class="mini-radar-btn" id="miniRadarPlay" data-act="play" title="Play" aria-label="Play or pause"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg></button>
+                <button type="button" class="mini-radar-btn" id="miniRadarZoomIn" data-act="zin" title="Zoom in (smaller window)" aria-label="Zoom in"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="M15 15l5 5M7 10h6M10 7v6"/></svg></button>
+                <button type="button" class="mini-radar-btn" id="miniRadarZoomOut" data-act="zout" title="Zoom out (larger window)" aria-label="Zoom out"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="10" cy="10" r="6"/><path d="M15 15l5 5M7 10h6"/></svg></button>
+            </div>
+        </div>
+        
+        <div class="track-alerts" id="trackAlerts">
         </div>
     </div>
 </div>

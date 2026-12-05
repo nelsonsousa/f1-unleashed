@@ -1,0 +1,194 @@
+{
+  "kind": "live",
+  "fixture": "mini",
+  "year": 2026,
+  "cache_key": "01_Testville",
+  "session": "Race",
+  "process": true,
+  "transforms": [],
+  "normalisers": {},
+  "expect": {
+    "first_ts": "2026-07-18T14:00:00.100000+00:00",
+    "last_ts": "2026-07-18T14:00:11+00:00",
+    "messages": [
+      [
+        0,
+        "heartbeat",
+        {
+          "utc": "2026-07-18T14:00:01+00:00"
+        }
+      ],
+      [
+        -900,
+        "meetingName",
+        "Test Grand Prix"
+      ],
+      [
+        -900,
+        "sessionBadge",
+        "R"
+      ],
+      [
+        -900,
+        "sessionInfo",
+        {
+          "gmtOffset": "01:00:00",
+          "qualifyingPart": 0,
+          "sessionName": "Race",
+          "sessionNumber": 0,
+          "sessionStatus": "",
+          "sessionType": "Race",
+          "startDate": "2026-07-18T14:00:00"
+        }
+      ],
+      [
+        3000,
+        "heartbeat",
+        {
+          "utc": "2026-07-18T14:00:04+00:00"
+        }
+      ],
+      [
+        2000,
+        "weatherData",
+        {
+          "airTemp": 22.4,
+          "trackTemp": 31.0
+        }
+      ],
+      [
+        4000,
+        "raceControlMessage",
+        {
+          "color": "clear",
+          "message": "GREEN LIGHT - PIT EXIT OPEN",
+          "timestamp": ""
+        }
+      ],
+      [
+        6000,
+        "heartbeat",
+        {
+          "utc": "2026-07-18T14:00:07+00:00"
+        }
+      ],
+      [
+        7000,
+        "standings",
+        {
+          "drivers": [
+            {
+              "num": "1",
+              "position": 1
+            }
+          ]
+        }
+      ],
+      [
+        9000,
+        "heartbeat",
+        {
+          "utc": "2026-07-18T14:00:10+00:00"
+        }
+      ],
+      [
+        8000,
+        "weatherData",
+        {
+          "airTemp": 22.5,
+          "trackTemp": 31.1
+        }
+      ],
+      [
+        10000,
+        "sessionStatus",
+        {
+          "Status": "Finalised"
+        }
+      ],
+      [
+        10000,
+        "driverSectorColour:1",
+        [
+          null,
+          null,
+          null
+        ]
+      ],
+      [
+        10000,
+        "driverSectors:1",
+        [
+          {
+            "overallFastest": false,
+            "personalFastest": false,
+            "value": null,
+            "white": true
+          },
+          {
+            "overallFastest": false,
+            "personalFastest": false,
+            "value": null,
+            "white": true
+          },
+          {
+            "overallFastest": false,
+            "personalFastest": false,
+            "value": null,
+            "white": true
+          }
+        ]
+      ],
+      [
+        10000,
+        "driverMiniSectors:1",
+        [
+          [],
+          [],
+          []
+        ]
+      ],
+      [
+        10000,
+        "driverStatus:1",
+        "CHECKERED"
+      ],
+      [
+        10000,
+        "trackStatus",
+        {
+          "message": "SESSION FINISHED",
+          "status": "finished"
+        }
+      ],
+      [
+        10000,
+        "event",
+        "CHEQUERED"
+      ]
+    ],
+    "placed_at": "2026/01_Testville/Race",
+    "raised": null,
+    "session_info": {
+      "GmtOffset": "01:00:00",
+      "Meeting": {
+        "Location": "Testville",
+        "Name": "Test Grand Prix"
+      },
+      "Name": "Race",
+      "StartDate": "2026-07-18T14:00:00",
+      "Type": "Race"
+    },
+    "topic_counts": {
+      "CarData.z": 1,
+      "Heartbeat": 4,
+      "RaceControlMessages": 1,
+      "SessionInfo": 1,
+      "SessionStatus": 1,
+      "TimingData": 1,
+      "TrackStatus": 1,
+      "WeatherData": 2
+    },
+    "yielded_lines": 12
+  }
+}

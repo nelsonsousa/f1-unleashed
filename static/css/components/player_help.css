@@ -1,9 +1,5 @@
-/* Player-help modal (release v2.0.0) — a self-contained overlay reached from the
-   status-footer "Player help" link. It explains the playback controls and is
-   readable WHILE playback continues underneath (opening it never pauses the
-   session). Mirrors the settings-dialog structure with the app's own palette. */
 
-/* Status-footer link — pushed to the far right of the bar. */
+
 .sf-item.sf-help { margin-left: auto; }
 .sf-help-link {
     color: var(--text-secondary);
@@ -13,7 +9,6 @@
 }
 .sf-help-link:hover { color: var(--text-primary); border-bottom-color: var(--text-secondary); }
 
-/* Overlay + dialog. */
 .phelp-modal {
     position: fixed;
     inset: 0;
@@ -48,7 +43,7 @@
     background: var(--bg-tertiary);
     border-radius: 10px 10px 0 0;
 }
-.phelp-head h3 { margin: 0; font-size: 16px; font-weight: 600; }
+.phelp-head h3 { margin: 0; font-size: 16px; font-weight: var(--fw-bold); }
 .phelp-close {
     background: none;
     border: none;
@@ -71,7 +66,6 @@
     color: var(--text-secondary);
 }
 
-/* Definition-style rows: control name on the left, what it does on the right. */
 .phelp-row {
     display: grid;
     grid-template-columns: 132px 1fr;
@@ -80,11 +74,10 @@
     font-size: 13px;
     line-height: 1.45;
 }
-.phelp-row .k { color: var(--text-primary); font-weight: 600; }
+.phelp-row .k { color: var(--text-primary); font-weight: var(--fw-bold); }
 .phelp-row .v { color: var(--text-secondary); }
-.phelp-row .v strong { color: var(--text-primary); font-weight: 600; }
+.phelp-row .v strong { color: var(--text-primary); font-weight: var(--fw-bold); }
 
-/* Inline traffic-light / health swatches. */
 .phelp-dot {
     display: inline-block;
     width: 9px; height: 9px;
@@ -100,7 +93,7 @@ kbd {
     display: inline-block;
     min-width: 16px;
     padding: 1px 6px;
-    font: 11px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    font: 11px/1.4 var(--font-mono);
     color: var(--text-primary);
     background: var(--bg-secondary);
     border: 1px solid var(--border);

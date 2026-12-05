@@ -1,18 +1,4 @@
-"""
-Tyre Processor — current tyre + past-stint history per driver.
-
-Subscribes to: TimingAppData (Stints)
-Emits:
-  currentTyre:{num}   {compound, isNew, age}             — the running stint
-                      (age = current total laps on the tyre, +1 each lap)
-  tyreHistory:{num}   [ {compound, totalLaps, isNew} ]   — past stints (excl current)
-
-F1 TimingAppData.Stints[i] fields:
-  Compound, New ("true"/"false"),
-  TotalLaps (running total tyre age = laps already on it + laps driven).
-Highest stint index = current tyre; lower indices are past tyres, finalised
-with their last-known TotalLaps. Replaces the dead tyre_history_processor.
-"""
+"""Tyre processor."""
 
 from datetime import datetime
 from typing import Any
@@ -26,7 +12,7 @@ def _as_bool(v: Any) -> bool:
 
 
 class TyreProcessor(Processor):
-    """Current tyre + past-stint history per driver, from TimingAppData stints."""
+    """Tyre processor."""
 
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)
@@ -68,14 +54,14 @@ class TyreProcessor(Processor):
 
     def _emit(self, num: str, clock_time: datetime) -> None:
         stints = self._stints[num]
-        idxs = [i for i in sorted(stints) if stints[i]["compound"]]   # real stints only
+        idxs = [i for i in sorted(stints) if stints[i]["compound"]]
         if not idxs:
             return
         cur = stints[idxs[-1]]
         self._bus.emit(f"currentTyre:{num}", {
             "compound": cur["compound"],
             "isNew": cur["isNew"],
-            "age": cur["totalLaps"],   # current tyre age — F1 TotalLaps, +1 each lap
+            "age": cur["totalLaps"],
         }, clock_time)
         history = [{
             "compound": stints[i]["compound"],

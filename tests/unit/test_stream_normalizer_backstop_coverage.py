@@ -1,9 +1,4 @@
-"""Coverage-closing tests for `StreamNormalizer.poll_wall_clock_backstop`
-(AC-3, requirement-spec.md) branches not exercised by
-`tests/unit/test_stream_normalizer_reorder_buffer.py`'s single-entry
-assumed-interface test: the empty-buffer/disabled-backstop early return, and
-an entry that is NOT yet due (kept in the buffer) alongside one that is.
-"""
+"""Stream normalizer backstop coverage."""
 import unittest
 from datetime import datetime, timezone
 
@@ -55,28 +50,22 @@ class MixedDueAndNotDueEntries(unittest.TestCase):
             return fake_now[0]
 
         norm = StreamNormalizer(wall_clock_backstop_s=10.0, _now=_now)
-        # Entry 1 inserted at wall time 0.
         norm.process_line(_line(
-            "CarData.z", _car_data_z("2026-07-18T10:00:00.000Z"), "2026-07-18T10:00:00.100Z"))
-        # Advance wall time; entry 2 inserted at wall time 5 -- not yet
-        # overdue when the poll below happens at wall time 11.
-        fake_now[0] = 5.0
+            "TrackStatus", {"Status": "1"}, "2026-07-18T10:00:00.100Z"))
+        fake_now[0] = 1.0
         norm.process_line(_line(
-            "Position.z", _compress({"Position": [{"Timestamp": "2026-07-18T10:00:00.050Z",
-                                                     "Entries": {"1": [0, 0, 5.0]}}]}),
+            "RaceControlMessages", {"Messages": {"0": {"Message": "GREEN"}}},
             "2026-07-18T10:00:00.150Z"))
 
-        fake_now[0] = 11.0   # entry 1 (age 11s) overdue; entry 2 (age 6s) not
+        fake_now[0] = 10.5
         released = norm.poll_wall_clock_backstop()
         self.assertEqual(len(released), 1)
-        self.assertEqual(released[0].topic, "CarData.z")
+        self.assertEqual(released[0].topic, "TrackStatus")
 
-        # entry 2 remains held -- a second poll once it too becomes overdue
-        # releases it.
         fake_now[0] = 20.0
         released2 = norm.poll_wall_clock_backstop()
         self.assertEqual(len(released2), 1)
-        self.assertEqual(released2[0].topic, "Position.z")
+        self.assertEqual(released2[0].topic, "RaceControlMessages")
 
 
 if __name__ == "__main__":

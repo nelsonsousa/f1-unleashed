@@ -1,7 +1,3 @@
-"""WB-9 batch 1 — HeartbeatProcessor: re-emits every raw Heartbeat as a
-persisted `heartbeat` topic carrying the beat's own clock time, so the live
-playback edge keeps advancing during quiet periods (see module docstring).
-"""
 import unittest
 from datetime import datetime, timedelta, timezone
 
@@ -28,9 +24,6 @@ class HeartbeatProcessorTests(unittest.TestCase):
         self.assertEqual(emitted_ct, ct)
 
     def test_every_beat_emits_its_own_row_no_dedup(self):
-        # Each beat's payload carries its own timestamp, so back-to-back
-        # heartbeats must each produce a row (never de-duplicated) — that is
-        # the entire point of this processor (keep MAX(offset_ms) advancing).
         bus, got = self._make()
         ct1 = datetime(2026, 7, 18, 10, 0, 0, tzinfo=timezone.utc)
         ct2 = ct1 + timedelta(seconds=5)

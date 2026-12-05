@@ -20,24 +20,19 @@
     </div>
 
     <div class="sync-controls" id="syncControls">
-        <!-- SYNC TO: one button that jumps playback BACK to the previous marker
-             (the most recent boundary at/before the playhead). Markers are
-             wall-clock minutes / session-clock minutes / lap starts. Computed in
-             header.js; disabled+greyed when the marker is beyond the playhead. -->
+        
         <div class="sync-to-title">
             <span class="clock-label">SYNC TO</span>
             <span class="clock-label" id="syncToMode">CLOCK</span>
         </div>
-        <button class="btn btn-sync" id="syncBtn" onclick="syncSeek()" title="Jump back to the previous marker">--</button>
+        <button class="btn btn-sync" id="syncBtn" onclick="F1Unleashed.playback.syncSeek()" title="Jump back to the previous marker">--</button>
     </div>
 
     <div class="audio-controls" id="audioControls">
-        <!-- Traffic-light: green = audio playing in sync; yellow =
-             seeking / buffering / wanted-but-not-playing; red = audio
-             unavailable for the current data-clock target. -->
+        
         <span class="audio-status-light" id="audioStatusLight" title="Audio status"></span>
 
-        <button class="btn btn-mute" id="muteBtn" onclick="toggleMute()" title="Mute (M)">
+        <button class="btn btn-mute" id="muteBtn" onclick="F1Unleashed.audio.toggleMute()" title="Mute (M)">
             <svg class="icon-unmuted" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" stroke="none">
                 <path d="M3 9v6h4l5 5V4L7 9H3z"/>
                 <path d="M16.5 12c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02z"/>
@@ -48,31 +43,26 @@
             </svg>
         </button>
 
-        <!-- Volume slider — 0..100 → audio.volume 0..1. Persists to
-             localStorage. Independent of the mute button. -->
         <input type="range" class="volume-slider" id="volumeSlider"
                min="0" max="100" value="80"
-               oninput="handleVolumeChange(this.value)" title="Volume">
+               oninput="F1Unleashed.audio.handleVolumeChange(this.value)" title="Volume">
 
-        <!-- Manual audio delay (known issue: the broadcast PDT anchor is
-             sometimes offset). Seconds as ss.SSS; +later / −earlier. Applied on
-             Enter or focus-out. -->
         <div class="audio-delay-title">
             <span class="clock-label">AUDIO</span>
             <span class="clock-label">DELAY</span>
         </div>
         <input type="text" inputmode="decimal" class="audio-offset-input" id="audioDelayInput"
                value="0.000" title="Audio delay (ss.SSS) — positive plays commentary later, negative earlier"
-               onchange="applyAudioDelay(this.value)">
+               onchange="F1Unleashed.audio.applyAudioDelay(this.value)">
 
     </div>
 
     <div class="controls">
-        <button class="btn btn-play" id="playPauseBtn" onclick="togglePlayPause()" title="Play/Pause data (Space)">
+        <button class="btn btn-play" id="playPauseBtn" onclick="F1Unleashed.playback.togglePlayPause()" title="Play/Pause data (Space)">
             <span id="playIcon">&#9658;</span>
         </button>
         <button class="btn btn-speed" id="speedBtn">1x</button>
-        <button class="btn btn-go-live hidden" id="goLiveBtn" onclick="seekLive()" title="Snap to live edge">LIVE</button>
+        <button class="btn btn-go-live hidden" id="goLiveBtn" onclick="F1Unleashed.playback.seekLive()" title="Snap to live edge">LIVE</button>
         <div class="scrubber" id="scrubber">
             <div class="scrubber-line"></div>
             <div class="scrubber-events" id="scrubberEvents"></div>

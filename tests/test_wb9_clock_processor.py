@@ -1,7 +1,3 @@
-"""WB-9 batch 1 — ClockProcessor: emits `clock` {utc, sessionTime,
-clockStatus} on every ExtrapolatedClock message, carrying forward whichever
-fields aren't present in a partial update.
-"""
 import unittest
 from datetime import datetime, timezone
 
@@ -47,7 +43,6 @@ class ClockProcessorTests(unittest.TestCase):
             "Remaining": "01:00:00",
             "Extrapolating": True,
         }, ct)
-        # Only Remaining changes on the next tick — Utc/clockStatus carry forward.
         bus.emit("ExtrapolatedClock", {"Remaining": "00:59:59"}, ct)
         self.assertEqual(len(got), 2)
         self.assertEqual(got[1]["utc"], "2026-07-18T10:00:00.000Z")
@@ -64,7 +59,6 @@ class ClockProcessorTests(unittest.TestCase):
         bus, got = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("SessionInfo", {"GmtOffset": "not-a-time"}, ct)
-        # Malformed offset is swallowed; a subsequent clock tick still works.
         bus.emit("ExtrapolatedClock", {"Utc": "x", "Remaining": "y",
                                         "Extrapolating": True}, ct)
         self.assertEqual(len(got), 1)

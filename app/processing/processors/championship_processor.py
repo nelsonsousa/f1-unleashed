@@ -1,39 +1,25 @@
-"""
-Championship Prediction Processor — races only (Race + Sprint).
-
-Subscribes to: ChampionshipPrediction, driverList
-Emits (persisted), sorted by predicted position:
-  championshipDrivers      [ {driverNumber, teamColour, driverName,
-                              predictedPosition, predictedPoints,
-                              pointsGained, positionsGained} ]
-  championshipConstructors [ {teamName, teamColour, predictedPosition,
-                              predictedPoints, pointsGained, positionsGained} ]
-
-  pointsGained    = predictedPoints - currentPoints
-  positionsGained = currentPosition - predictedPosition  (+N = climbed N places)
-
-driverName is the driver's full LastName (from driverList), not the TLA. All
-ChampionshipPrediction fields are sticky F1 deltas — merged, never reset.
-"""
+"""Championship processor."""
 
 from datetime import datetime
 from typing import Any, Optional
 
 from app.processing.message_bus import SessionMessageBus
 from app.processing.processors.base import Processor
+from app.services import season_entry_cache
 
 _FIELDS = ("CurrentPosition", "PredictedPosition", "CurrentPoints", "PredictedPoints")
 
 
 class ChampionshipProcessor(Processor):
 
-    def __init__(self, bus: SessionMessageBus, session_type: str):
+    def __init__(self, bus: SessionMessageBus, session_type: str, year: Optional[int] = None):
         super().__init__(bus, session_type)
         self._active = session_type in ("race", "sprint")
-        self._drivers: dict[str, dict] = {}   # num -> sticky prediction fields
-        self._teams: dict[str, dict] = {}      # F1 team key -> sticky prediction fields
-        self._team_names: dict[str, str] = {}  # F1 team key -> sticky TeamName (short)
-        self._dl: dict[str, dict] = {}         # num -> {name, colour, team}
+        self._drivers: dict[str, dict] = {}
+        self._teams: dict[str, dict] = {}
+        self._team_names: dict[str, str] = {}
+        self._dl: dict[str, dict] = {}
+        self._year = year
 
     def subscribe(self) -> None:
         if not self._active:
@@ -51,7 +37,6 @@ class ChampionshipProcessor(Processor):
                     "colour": info.get("color"),
                     "team": info.get("teamName"),
                 }
-        # Names/colours may arrive after the first prediction — re-emit.
         if self._drivers or self._teams:
             self._emit(clock_time)
 
@@ -78,11 +63,6 @@ class ChampionshipProcessor(Processor):
         if isinstance(teams, dict):
             for tk, entry in teams.items():
                 if isinstance(entry, dict):
-                    # Key prediction fields by the stable F1 key (tk). TeamName
-                    # is a sticky delta carried only by the first message for a
-                    # team (key = full "McLaren Mercedes", value = short
-                    # "McLaren"); keying by name would fork a duplicate entry
-                    # once the TeamName-less follow-ups arrive (bug card 88).
                     changed |= self._merge(self._teams, tk, entry)
                     name = entry.get("TeamName")
                     if name and self._team_names.get(tk) != name:
@@ -104,13 +84,31 @@ class ChampionshipProcessor(Processor):
         for d in self._dl.values():
             if d.get("team") == team:
                 return d.get("colour")
+        if self._year is not None and team:
+            cached_team = season_entry_cache.get_team(self._year, team)
+            if cached_team and cached_team.get("colour"):
+                return cached_team["colour"]
         return None
+
+    def _resolve_driver(self, num: str) -> dict:
+        dl = self._dl.get(num, {})
+        if dl.get("name"):
+            return dl
+        if self._year is not None:
+            cached = season_entry_cache.get_driver(self._year, num)
+            if cached and (cached.get("name") or cached.get("tla")):
+                return {
+                    "name": cached.get("name") or cached.get("tla"),
+                    "colour": dl.get("colour") or cached.get("colour"),
+                    "team": dl.get("team") or cached.get("team"),
+                }
+        return dl
 
     def _emit(self, clock_time: datetime) -> None:
         drivers = []
         for num, p in self._drivers.items():
             pts, pos = self._gains(p)
-            dl = self._dl.get(num, {})
+            dl = self._resolve_driver(num)
             drivers.append({
                 "driverNumber": num,
                 "teamColour": dl.get("colour"),

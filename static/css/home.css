@@ -21,7 +21,8 @@
 }
 
 body {
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-sans);
+    font-weight: var(--fw-normal);
     background: var(--bg-primary);
     color: var(--text-primary);
     min-height: 100vh;
@@ -52,7 +53,6 @@ header {
     align-items: center;
     gap: 16px;
 }
-/* Single-line header — title + subtitle sit side-by-side. */
 .header-title {
     display: flex;
     align-items: baseline;
@@ -73,7 +73,6 @@ header {
     text-overflow: ellipsis;
 }
 
-/* Auth Section */
 .auth-section {
     display: flex;
     align-items: center;
@@ -99,6 +98,10 @@ header {
 
 .auth-indicator.logged-in {
     background: var(--green);
+}
+
+.auth-indicator.logged-in.yellow {
+    background: var(--yellow);
 }
 
 .auth-indicator.not-logged-in {
@@ -135,7 +138,6 @@ header {
     color: var(--text-primary);
 }
 
-/* Countdown Section */
 .countdown-section {
     text-align: center;
     padding: 40px 20px;
@@ -172,7 +174,7 @@ header {
 
 .time-value {
     font-size: 3rem;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     color: var(--text-primary);
     font-variant-numeric: tabular-nums;
 }
@@ -197,7 +199,6 @@ header {
     color: var(--text-secondary);
 }
 
-/* Live Session Indicator */
 .live-indicator {
     display: flex;
     flex-direction: column;
@@ -213,7 +214,7 @@ header {
     padding: 8px 20px;
     background: var(--accent);
     color: white;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     font-size: 1.1rem;
     letter-spacing: 2px;
     border-radius: 4px;
@@ -246,7 +247,7 @@ header {
 .live-message {
     color: var(--text-primary);
     font-size: 1.1rem;
-    font-weight: 500;
+    font-weight: var(--fw-bold);
 }
 
 .live-buttons {
@@ -259,7 +260,7 @@ header {
     padding: 12px 30px;
     border-radius: 6px;
     font-size: 1rem;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     text-decoration: none;
     transition: all 0.2s;
 }
@@ -294,10 +295,8 @@ header {
     color: var(--accent);
 }
 
-/* ─── Home body: schedule grid (left) + cache panel (right) ─── */
 .home-body {
     display: grid;
-    /* Half the width for the cache panel — was 320 px → 160 px. */
     grid-template-columns: minmax(0, 1fr) 160px;
     gap: 24px;
     margin-top: 24px;
@@ -320,9 +319,6 @@ header {
     letter-spacing: 1px;
 }
 
-/* Season title: "<year> SEASON" rendered as one seamless unit, with the
-   year selector styled to match the SEASON word and a dropdown caret placed
-   BEFORE the value (e.g. "▾ 2026 SEASON"). */
 .season-title {
     display: flex;
     align-items: baseline;
@@ -340,7 +336,7 @@ header {
     align-items: baseline;
 }
 .season-select-wrap::before {
-    content: '\25BC';   /* ▼ full-size caret — legible (▾ was too small) */
+    content: '\25BC';
     color: var(--text-secondary);
     margin-right: 5px;
     font-size: 0.75em;
@@ -352,8 +348,6 @@ header {
     -moz-appearance: none;
     background: transparent;
     border: none;
-    /* Right padding so the last digit isn't clipped by the select box; no
-       letter-spacing here (it left a trailing pixel that got clipped). */
     padding: 0 0.35em 0 0;
     margin: 0;
     width: auto;
@@ -364,7 +358,6 @@ header {
 }
 .year-select:focus { outline: none; }
 
-/* 6 cards per row at desktop. Falls back to fewer cols on narrow screens. */
 .schedule-grid {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -385,8 +378,8 @@ header {
     display: flex;
     flex-direction: column;
     gap: 5px;
-    /* 1.5× the previous min-height; fonts also bumped +1 px. */
     min-height: 144px;
+    position: relative;
 }
 .gp-name {
     white-space: normal;
@@ -415,20 +408,18 @@ header {
 }
 .gp-round {
     font-size: 0.75rem;
-    /* Green (matches the cached ✓ badge) — red read as an error/warning. */
     color: #22c55e;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     letter-spacing: 1px;
 }
 .gp-badge {
     font-size: 0.9rem;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     line-height: 1;
 }
 .gp-badge.cached { color: #22c55e; }
 .gp-badge.missing { color: var(--text-secondary); opacity: 0.5; }
 
-/* Expanded event: highlighted border + sub-row of session cards. */
 .gp-card.expanded {
     border-color: var(--accent);
     background: var(--bg-secondary);
@@ -436,7 +427,6 @@ header {
 .gp-card.cached { border-color: rgba(34, 197, 94, 0.35); }
 .gp-card.cached.expanded { border-color: var(--accent); }
 
-/* Live now — the meeting card + LIVE badge, pushed live by the poll (d0en6g29). */
 .gp-badge.live {
     color: #fff;
     background: #e10600;
@@ -452,8 +442,6 @@ header {
     50%      { box-shadow: 0 0 0 6px rgba(225, 6, 0, 0); }
 }
 
-/* Session popover — overlays the page without pushing other event
- * cards down. Positioned by JS just under the clicked event card. */
 .schedule-grid { position: relative; }
 .session-popover {
     position: absolute;
@@ -481,14 +469,11 @@ header {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    /* 1.5× the previous min-height + bigger fonts. */
     min-height: 196px;
 }
 .session-card .ses-name { font-size: 1.05rem; }
 .session-card .ses-when { font-size: 0.9rem; }
 
-/* Status icons: jsonl / audio / weather SIDE BY SIDE, each colour-coded by health
-   (grey/red/yellow/green). The jsonl column carries a re-download button below it. */
 .ses-icons {
     display: flex;
     flex-direction: row;
@@ -531,7 +516,6 @@ header {
 .ses-redl:hover    { color: var(--accent); border-color: var(--accent); }
 .ses-redl:disabled { opacity: 0.5; cursor: wait; }
 
-/* Cache list: row with name on the left + small × delete on the right. */
 .cached-list li {
     display: flex;
     align-items: center;
@@ -556,19 +540,17 @@ header {
 .cache-li-del:hover { color: var(--accent); }
 .cache-li-del:disabled { opacity: 0.4; cursor: wait; }
 
-/* Disabled download-all button: subdued styling so user sees it's not actionable. */
 .ses-btn.download-all:disabled {
     background: var(--bg-secondary);
     color: var(--text-secondary);
     border-color: var(--border);
     cursor: default;
-    font-weight: 400;
+    font-weight: var(--fw-normal);
 }
 .session-card.cached { border-color: rgba(34, 197, 94, 0.5); }
-/* Future (not-yet-started) session — faded + non-actionable, like future events (fyxmiVKo). */
 .session-card.future { opacity: 0.55; }
 .session-card.future .ses-btn.download:disabled { cursor: not-allowed; }
-.session-card .ses-name { font-weight: 600; font-size: 0.9rem; }
+.session-card .ses-name { font-weight: var(--fw-bold); font-size: 0.9rem; }
 .session-card .ses-when { font-size: 0.75rem; color: var(--text-secondary); }
 .session-card .ses-btn {
     margin-top: auto;
@@ -584,12 +566,23 @@ header {
 }
 .session-card .ses-btn.open { background: var(--accent); border-color: var(--accent); color: #fff; }
 .session-card .ses-btn.live {
-    background: #22c55e; border-color: #22c55e; color: #fff;
+    background: var(--accent); border-color: var(--accent); color: #fff;
     animation: live-pulse 1.4s infinite;
 }
+.session-card .ses-btn.live[aria-disabled="true"] {
+    animation: none;
+    box-shadow: none;
+    background: var(--bg-tertiary, var(--bg-secondary));
+    border-color: var(--border);
+    color: var(--text-secondary);
+    opacity: 0.7;
+    cursor: not-allowed;
+}
+.session-card .ses-reason { font-size: 0.72rem; color: var(--text-secondary); text-align: center; }
+.live-unavailable { margin: 8px 0 0; font-size: 0.85rem; color: var(--text-secondary); }
 @keyframes live-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.5); }
-    50%      { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0);   }
+    0%, 100% { box-shadow: 0 0 0 0 rgba(225, 6, 0, 0.5); }
+    50%      { box-shadow: 0 0 0 8px rgba(225, 6, 0, 0);   }
 }
 .session-card .ses-btn.download { background: var(--bg-tertiary, var(--bg-secondary)); }
 .session-card .ses-btn.download:disabled { opacity: 0.6; cursor: wait; }
@@ -598,39 +591,32 @@ header {
     background: var(--accent);
     border-color: var(--accent);
     color: #fff;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
 }
-/* Faded grey when every session in the event is cached — same label,
- * just visually inert so it doesn't look like a primary action. */
 .session-card .ses-btn.download-all.done,
 .session-card .ses-btn.download-all:disabled {
     background: var(--bg-secondary);
     color: var(--text-secondary);
     border-color: var(--border);
     cursor: default;
-    font-weight: 400;
+    font-weight: var(--fw-normal);
     animation: none;
 }
 .gp-name {
     font-size: 0.95rem;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     line-height: 1.2;
 }
 .gp-loc {
     font-size: 0.78rem;
     color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 .gp-date {
     font-size: 0.78rem;
     color: var(--text-secondary);
     margin-top: auto;
 }
-/* (UPCOMING label removed per spec — the date itself signals it.) */
 
-/* Cache side-panel */
 .storage-panel {
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -667,7 +653,7 @@ header {
 .storage-stats .value {
     display: block;
     font-size: 0.95rem;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     margin-top: 2px;
 }
 .cached-list {
@@ -683,7 +669,7 @@ header {
     gap: 6px;
     font-size: 0.85rem;
     color: var(--text-primary);
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     margin-bottom: 2px;
 }
 .cache-event-del {
@@ -704,7 +690,6 @@ header {
     padding: 1px 0;
 }
 .storage-actions { display: flex; gap: 8px; }
-/* Buttons share the panel width and shrink to fit instead of overflowing. */
 .storage-actions .btn-secondary {
     flex: 1 1 0;
     min-width: 0;
@@ -722,7 +707,6 @@ header {
 }
 .btn-secondary:hover { border-color: var(--accent); }
 
-/* Footer — small unobtrusive API-docs link. */
 .page-footer {
     position: relative;
     margin-top: 32px;
@@ -732,14 +716,12 @@ header {
     color: var(--text-secondary);
     font-size: 0.75rem;
 }
-/* Settings button — right edge of the footer, centred text untouched. */
 .footer-settings {
     position: absolute;
     right: 0;
     top: 50%;
     transform: translateY(-50%);
 }
-/* Help / documentation icon — left edge of the footer. */
 .footer-help {
     position: absolute;
     left: 0;
@@ -758,7 +740,6 @@ header {
     border-bottom: 1px dotted var(--text-secondary);
 }
 .page-footer a:hover { color: var(--accent); border-color: var(--accent); }
-/* Trademark / non-affiliation notice — sits below the app-name line. */
 .footer-legal {
     display: block;
     margin-top: 6px;
@@ -769,13 +750,12 @@ header {
     color: #22c55e;
     border-bottom-color: #22c55e;
     margin-left: 6px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
 }
 
 .loading { padding: 24px; text-align: center; color: var(--text-secondary); }
 .loading.error { color: var(--accent); }
 
-/* Modal */
 .modal {
     display: none;
     position: fixed;
@@ -800,6 +780,64 @@ header {
     max-width: 500px;
     max-height: 80vh;
     overflow: hidden;
+}
+
+.modal-content--vnc {
+    max-width: 1320px;
+}
+
+.vnc-frame {
+    display: block;
+    width: 100%;
+    aspect-ratio: 1440 / 900;
+    height: auto;
+    max-height: 75vh;
+    border: 0;
+    border-radius: 6px;
+    background: var(--bg-primary);
+}
+
+.vnc-stage {
+    position: relative;
+}
+
+.vnc-splash {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    border-radius: 6px;
+    background: var(--bg-primary);
+    color: var(--text-secondary);
+    font-family: var(--font-sans);
+    pointer-events: none;
+}
+
+.vnc-splash-title {
+    font-size: 28px;
+    font-weight: var(--fw-bold);
+    letter-spacing: 1px;
+    color: var(--text-primary);
+}
+
+.vnc-splash-spinner {
+    width: 28px;
+    height: 28px;
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+}
+
+.vnc-splash-text {
+    font-size: 14px;
+}
+
+.vnc-splash--timeout .vnc-splash-text {
+    color: var(--yellow);
 }
 
 .modal-header {
@@ -841,7 +879,7 @@ header {
     margin: 5px 0;
     background: var(--bg-card);
     border-radius: 4px;
-    font-family: 'SF Mono', Monaco, 'Courier New', monospace;
+    font-family: var(--font-mono);
     font-size: 0.95em;
     color: var(--green);
 }
@@ -898,7 +936,6 @@ header {
     background: var(--accent-hover);
 }
 
-/* Responsive */
 @media (max-width: 600px) {
     .header-content {
         flex-direction: column;
@@ -919,6 +956,74 @@ header {
     }
 }
 
-/* Inline-style replacements moved out of home.js innerHTML (external-CSS-only). (Gu6PqekX) */
 .auth-product { color: var(--green); }
 .login-error-text { color: var(--accent); }
+
+.gp-card {
+    --gp-thumb-width: 40%;
+    --gp-thumb-height: 50%;
+    --gp-thumb-inset: 10px;
+    --gp-thumb-color: var(--text-secondary);
+    --gp-track-stroke-width: 3px;
+    --gp-track-dash: 1 3;
+    container-type: inline-size;
+}
+.gp-thumb {
+    position: absolute;
+    right: var(--gp-thumb-inset);
+    bottom: var(--gp-thumb-inset);
+    width: var(--gp-thumb-width);
+    height: var(--gp-thumb-height);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--gp-thumb-color);
+    pointer-events: none;
+}
+.gp-thumb svg {
+    width: 100%;
+    height: 100%;
+}
+.gp-thumb-missing { opacity: 0.4; }
+.gp-thumb-missing svg { max-width: 60%; max-height: 60%; }
+.gp-thumb-map svg path {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: var(--gp-track-stroke-width);
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+.gp-thumb-map svg.gp-track-solid path { stroke-dasharray: none; }
+.gp-thumb-map svg.gp-track-dotted path { stroke-dasharray: var(--gp-track-dash); stroke-width: 1px; }
+.gp-card .gp-name,
+.gp-card .gp-loc,
+.gp-card .gp-date {
+    max-width: calc(100% - var(--gp-thumb-width) - var(--gp-thumb-inset));
+    overflow-wrap: anywhere;
+}
+@container (max-width: 116px) {
+    .gp-thumb { display: none; }
+    .gp-card .gp-name,
+    .gp-card .gp-loc,
+    .gp-card .gp-date { max-width: none; }
+}
+@media (max-width: 600px) {
+    .gp-thumb { display: none; }
+    .gp-card .gp-name,
+    .gp-card .gp-loc,
+    .gp-card .gp-date { max-width: none; }
+}
+
+.check-now {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    margin-top: 10px;
+}
+.check-now-result {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}

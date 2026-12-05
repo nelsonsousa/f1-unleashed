@@ -1,7 +1,3 @@
-"""WB-9 batch 1 — WeatherProcessor: sticky F1 deltas for track/air conditions.
-Only emits when a subscribed field actually changes; unrecognised or absent
-fields are carried forward from the previous state.
-"""
 import unittest
 from datetime import datetime, timezone
 
@@ -37,14 +33,14 @@ class WeatherProcessorTests(unittest.TestCase):
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         msg = {"AirTemp": "22.5"}
         bus.emit("WeatherData", msg, ct)
-        bus.emit("WeatherData", dict(msg), ct)   # identical reading again
+        bus.emit("WeatherData", dict(msg), ct)
         self.assertEqual(len(got), 1, "identical readings must not re-emit")
 
     def test_partial_update_carries_forward_previous_fields(self):
         bus, got = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("WeatherData", {"AirTemp": "20.0", "TrackTemp": "28.0"}, ct)
-        bus.emit("WeatherData", {"TrackTemp": "29.0"}, ct)   # only track temp changes
+        bus.emit("WeatherData", {"TrackTemp": "29.0"}, ct)
         self.assertEqual(len(got), 2)
         self.assertEqual(got[1]["airTemp"], 20.0, "airTemp must carry forward")
         self.assertEqual(got[1]["trackTemp"], 29.0)

@@ -1,9 +1,3 @@
-"""WB-7 — HTTP-level contract tests for app/routers/races.py.
-
-get_event_schedule / get_session (FastF1 wrappers, app.services.f1_service)
-and the F1 livetiming SessionInfo.json fetch (aiohttp) are mocked; nothing
-here reaches the network.
-"""
 import unittest
 from unittest import mock
 from datetime import datetime, timezone
@@ -35,12 +29,11 @@ class YearsEndpoint(unittest.TestCase):
     def setUp(self):
         self.client = TestClient(app)
 
-    def test_years_includes_current_year_down_to_2018(self):
-        r = self.client.get("/api/v1/years")
+    def test_years_reflects_calendar_store_data(self):
+        with mock.patch.object(races_router, "get_available_years", return_value=[2027, 2026]):
+            r = self.client.get("/api/v1/years")
         self.assertEqual(r.status_code, 200)
-        years = r.json()["years"]
-        self.assertEqual(years[-1], 2018)
-        self.assertEqual(years[0], datetime.now().year)
+        self.assertEqual(r.json()["years"], [2027, 2026])
 
 
 class ScheduleEndpoint(unittest.TestCase):
@@ -56,7 +49,6 @@ class ScheduleEndpoint(unittest.TestCase):
         self.assertEqual(len(body["events"]), 1)
         event = body["events"][0]
         self.assertEqual(event["name"], "Bahrain Grand Prix")
-        # Session3/4 are None and must be skipped, not emitted as blanks.
         session_names = [s["name"] for s in event["sessions"]]
         self.assertEqual(session_names, ["Practice 1", "Practice 2", "Race"])
 
@@ -85,46 +77,51 @@ class NextSessionEndpoint(unittest.TestCase):
         self.assertEqual(r.status_code, 404)
 
 
-class LiveSessionEndpoint(unittest.TestCase):
+class RefreshYearEndpoint(unittest.TestCase):
+    """Refresh year endpoint."""
+
     def setUp(self):
         self.client = TestClient(app)
 
-    def test_upstream_failure_maps_to_502(self):
-        class _FakeSession:
-            async def __aenter__(self):
-                raise RuntimeError("network down")
+    def test_refresh_triggers_refresh_store_and_reports_changed_keys(self):
+        with mock.patch.object(
+            races_router, "refresh_store",
+            return_value=({"events": []}, {"Bahrain Grand Prix"}),
+        ) as refresh_mock:
+            r = self.client.get("/api/v1/refresh/2026")
 
-            async def __aexit__(self, *a):
-                return False
+        refresh_mock.assert_called_once_with(2026)
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["year"], 2026)
+        self.assertTrue(body["success"])
+        self.assertEqual(body["changed"], ["Bahrain Grand Prix"])
 
-        with mock.patch("aiohttp.ClientSession", return_value=_FakeSession()):
-            r = self.client.get("/api/v1/schedule/live-session")
+    def test_refresh_upstream_failure_maps_to_502(self):
+        with mock.patch.object(
+            races_router, "refresh_store", side_effect=RuntimeError("ICS feed unreachable"),
+        ):
+            r = self.client.get("/api/v1/refresh/2026")
         self.assertEqual(r.status_code, 502)
 
 
-class RaceResultsEndpoint(unittest.TestCase):
-    def setUp(self):
-        self.client = TestClient(app)
+class RouterSurface(unittest.TestCase):
+    """Router surface."""
 
-    def test_returns_results_for_session(self):
-        results_df = pd.DataFrame([
-            {"Position": 1, "DriverNumber": "1", "Abbreviation": "VER",
-             "TeamName": "Red Bull", "Status": "Finished"},
-        ])
-
-        class _FakeSession:
-            results = results_df
-
-        with mock.patch.object(races_router, "get_session", return_value=_FakeSession()):
-            r = self.client.get("/api/v1/results/2025/1")
-        self.assertEqual(r.status_code, 200)
-        body = r.json()
-        self.assertEqual(body["results"][0]["Abbreviation"], "VER")
-
-    def test_missing_session_is_500(self):
-        with mock.patch.object(races_router, "get_session", side_effect=ValueError("no such race")):
-            r = self.client.get("/api/v1/results/2025/999")
-        self.assertEqual(r.status_code, 500)
+    def test_only_the_expected_routes_exist(self):
+        paths = {route.path for route in races_router.router.routes}
+        self.assertEqual(
+            paths,
+            {
+                "/schedule/next-session",
+                "/schedule/live-capture",
+                "/schedule/check-now",
+                "/schedule/connection-status",
+                "/years",
+                "/schedule/{year}",
+                "/refresh/{year}",
+            },
+        )
 
 
 if __name__ == "__main__":

@@ -6,15 +6,13 @@ A Formula 1 live-timing and replay application with synchronised audio commentar
 
 > **This is an unofficial project, not affiliated with Formula 1 or the FIA.** F1Unleashed is a personal, non-commercial viewer and is not associated with, endorsed by, or affiliated with Formula 1, Formula One Licensing B.V., Formula One Management, or the FIA. See [Trademarks & disclaimer](#trademarks--disclaimer).
 
-First released 7 June 2026, the day of the 2026 Monaco Grand Prix: McLaren's 1000th Grand Prix start. McLaren's first-ever race was also a Monaco Grand Prix, in 1966 — so the day marked both 1000 races and 60 years of McLaren in Formula 1.
+**Release 1.0.0** — 7 June 2026, the day of the 2026 Monaco Grand Prix: McLaren's 1000th Grand Prix start. McLaren's first-ever race was also a Monaco Grand Prix, in 1966 — so the day marked both 1000 races and 60 years of McLaren in Formula 1.
 
-See [DOCUMENTATION.md's Release History](DOCUMENTATION.md#release-history) for the current
-release and the full version-by-version changelog — kept there so this file doesn't need
-editing every release.
+**Current release**: 2.1.0 "Madrid special livery", 2026-09-12.
 
 For what it does and how it works, see [DOCUMENTATION.md](DOCUMENTATION.md). For a tour of the
 interface, the in-app **user guide** (the **Help (?)** icon on the home page) is split into the
-main window and one page per session type.
+main window and one page per session type. Optional anonymous browser performance metrics, kept on the machine or instance running the app (on AWS, the AWS instance), are described under [Client performance metrics](DOCUMENTATION.md#client-performance-metrics).
 
 
 ---
@@ -31,11 +29,19 @@ The implementation (= Python services, processors, JavaScript components, sync p
 
 - macOS 15+ (= Sequoia / Tahoe). Linux + Windows should work but haven't been actively tested for the live-sync features.
 - **Firefox** for the F1Unleashed UI (= reference browser; other modern browsers should work).
+- **Browser hardware acceleration must be on.** With it off, animations drop to about 1 frame per second or lower and the UI is very choppy. This is expected, not a bug. It is on by default in modern browsers; if you have turned it off, turn it back on (Firefox: Settings > General > Performance > "Use hardware acceleration when available"; Chrome: Settings > System > "Use graphics acceleration when available").
 
 ### Runtime
 
-- Python 3.13 (= venv recommended).
-- `ffmpeg` + `ffprobe` (= audio HLS capture + duration probing for the PDT side-car).
+Two ways to run it — see Installation below for the commands:
+
+- **Docker (recommended, cross-platform)** — [Docker](https://www.docker.com/products/docker-desktop/)
+  is the only host requirement; Python 3.13 and `ffmpeg`/`ffprobe` are bundled in the image.
+- **Native Python (Mac/Linux only)** — Python 3.13 (venv recommended) and `ffmpeg` + `ffprobe`
+  (audio HLS capture + duration probing for the PDT side-car) installed on the host yourself.
+  There is no native Windows path; use Docker on Windows.
+
+Either way:
 - A formula1.com subscription (= for live sessions; download of historic data may be available without a subscription).
 - No `.env` is required — all configuration lives in an in-app settings dialog backed by a JSON store with defaults for every value (see Installation, step 3).
 
@@ -45,13 +51,41 @@ No external setup required. F1Unleashed captures the commentary HLS feed alongsi
 
 ### Weather radar
 
-Uses [Rainbow.ai](https://rainbow.ai/) for precipitation-radar imagery (rendered through a blue intensity palette). A free API key (30,000 calls/month, no hourly cap) is sufficient for normal use.
+Uses [Rainviewer](https://www.rainviewer.com/api.html) for precipitation-radar imagery (past frames only, no API key needed).
 
 ---
 
 ## Installation
 
-#### Mac/Linux
+### Option A: Docker (recommended — Mac/Linux/Windows)
+
+Requires [Docker](https://www.docker.com/products/docker-desktop/).
+
+**Mac/Linux:**
+
+```bash
+git clone https://github.com/nelsonsousa/f1-unleashed.git f1unleashed && cd f1unleashed
+./docker-run.sh install
+./docker-run.sh start
+```
+
+**Windows:**
+
+```powershell
+git clone https://github.com/nelsonsousa/f1-unleashed.git f1unleashed
+cd f1unleashed
+.\docker-run.ps1 install
+.\docker-run.ps1 start
+```
+
+Both scripts also support `stop`, `restart`, `status`, and `logs`. Where your data (settings,
+cached sessions, analysis output) is stored on your machine is configurable — see
+Environment variables below.
+
+### Option B: Native Python (Mac/Linux only, no Docker)
+
+Not available on Windows — use Docker above instead. Requires Python 3.13 and `ffmpeg` on
+the host (see Requirements).
 
 ```bash
 git clone https://github.com/nelsonsousa/f1-unleashed.git f1unleashed && cd f1unleashed
@@ -59,26 +93,26 @@ git clone https://github.com/nelsonsousa/f1-unleashed.git f1unleashed && cd f1un
 ./f1unleashed.sh start
 ```
 
-#### Windows
+`f1unleashed.sh` also supports `stop`, `restart`, and `status`.
 
-```bash
-git clone https://github.com/nelsonsousa/f1-unleashed.git f1unleashed 
-cd f1unleashed
-f1unleashed.bat install
-f1unleashed.bat start
-```
+Logs: `app.log`, `server.log` and `login.log` are written to `F1UNLEASHED_DATA_HOME/log`, or to `F1UNLEASHED_LOG_HOME` when set (see `instance.env.example`). `app.log` rotates at 10 MB keeping 5 files; `server.log` is rotated when `f1unleashed.sh` starts it, if it is over 10 MB, keeping 5 files. In Docker the logs are in the data volume, under `/f1unleashed-data/log`.
 
 #### Open the application
 
 In your browser go to `http://localhost:1950` 
 
-First run: click **Login** on the home page (or run `python -m app.cli.login`).
+First run: click **Login** on the home page (F1's login page opens inline, in an embedded
+browser window right on the page: no separate window pops up), or run
+`python -m app.cli.login` for a stand-alone fallback.
 
 #### Environment variables
 
-Copy `instance.env.example` to `instance.env`. Edit the file to change the location of the working directory and port.
+Copy `instance.env.example` to `instance.env`. Edit the file to change the port (`PORT`);
+for a native run, the working directory (`F1UNLEASHED_DATA_HOME`); for the Docker launcher,
+where your data is kept on the host (`F1UNLEASHED_DOCKER_DATA_DIR`).
 
-By default the server listens on port 1950 and the working directory is OS dependent.
+By default the server listens on port 1950. Native runs use an OS-dependent working
+directory; the Docker launcher uses `./f1unleashed-data` next to the checkout.
 
 
 ---
@@ -87,6 +121,17 @@ By default the server listens on port 1950 and the working directory is OS depen
 
 The application covers Practice / Qualifying / Race in usable form today. Active development is focused on these next:
 
+
+### Recently shipped (v2.1)
+
+- **Faster standings tile** — updates now patch in place instead of redrawing the whole
+  table.
+- **Weather moved server-side** — forecast, radar tiles, and condition icons are now
+  server-computed; the client just displays them.
+- **Docker container login fixed** — the embedded browser login inside the container no
+  longer hangs on a blank screen.
+- **Live-reconnect fix** — Race Control Messages and other live topics no longer briefly
+  truncate after a websocket reconnect.
 
 ### Recently shipped (v2.0)
 
@@ -143,9 +188,9 @@ This project would not exist without the work others have done in this space:
 
 - **[FastF1](https://github.com/theOehrly/Fast-F1)** — Python toolkit for F1 data. Used for session schedule, event metadata, and as the canonical reference for many timing semantics.
 - **[Undercut-f1](https://github.com/JustAman62/undercut-f1)** — open-source F1 live-timing analysis app. A constant reference for processor design and live-feed interpretation.
-- **[MultiViewer API](https://api.multiviewer.app/)** — circuit metadata (= corners, marshal sectors, layout SVGs). The track maps are generated from this data.
+- **[FIA](https://www.fia.com/)**: official circuit-map documents published for each Grand Prix weekend, extracted and calibrated against live GPS data to build the track maps.
 - **[OpenF1](https://openf1.org/)** — schedule + meeting data with circuit info URLs.
-- **[Rainbow.ai](https://rainbow.ai/)** — precipitation nowcast radar tiles.
+- **[Rainviewer](https://www.rainviewer.com/api.html)** — precipitation radar tiles.
 - **[Formula 1](https://www.formula1.com/)** — the underlying timing feed, broadcast audio, and on-track data. F1Unleashed is a viewer + analysis layer, not a redistribution of any of the above.
 
 ---

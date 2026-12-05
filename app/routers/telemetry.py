@@ -1,6 +1,3 @@
-"""Telemetry API (card VOPkIiAh) — receive the client audio timeline + report
-status. Opt-in: posting requires the `telemetry` setting on (default off).
-"""
 import json
 import logging
 
@@ -11,7 +8,7 @@ from app.services import telemetry
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
-_MAX_BYTES = 8 * 1024 * 1024   # 8 MB cap on a posted timeline
+_MAX_BYTES = 8 * 1024 * 1024
 
 
 @router.get("/telemetry/status")
@@ -21,7 +18,7 @@ async def telemetry_status() -> dict:
 
 @router.post("/telemetry/audio-timeline")
 async def post_audio_timeline(session: str, request: Request) -> dict:
-    """Persist a client-posted audio timeline (JSON) into the telemetry subfolder."""
+    """Post audio timeline."""
     if not telemetry.enabled():
         raise HTTPException(status_code=403, detail="telemetry disabled (enable the 'telemetry' setting)")
     body = await request.body()

@@ -1,4 +1,4 @@
-/* Race Control Tile */
+
 
 .race-control-list {
     display: flex;
@@ -28,7 +28,7 @@
 }
 
 .race-control-time {
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     color: var(--text-muted);
     flex-shrink: 0;
@@ -39,7 +39,6 @@
     color: var(--text-secondary);
 }
 
-/* Team radio (card 8) — audio icon · TLA · "Team radio" · play · stop. */
 .race-control-msg.rc-radio { align-items: center; gap: 5px; }
 .rc-radio-icon {
     display: inline-flex;
@@ -49,12 +48,11 @@
 }
 .rc-radio-tla {
     font-size: 12px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     letter-spacing: 0.3px;
     color: #8aa;
     flex-shrink: 0;
 }
-/* "Team radio" label takes the slack so the play/stop controls sit at the right. */
 .race-control-msg.rc-radio .race-control-text { color: var(--text-secondary); flex: 1; }
 .rc-radio-play,
 .rc-radio-stop {
@@ -78,7 +76,6 @@
     fill: currentColor;
 }
 
-/* Flag-based colors */
 .race-control-msg.rc-yellow {
     color: var(--yellow);
 }
@@ -107,23 +104,18 @@
     color: #4488ff;
 }
 
-/* Penalty ("penalty awarded") messages (race only) — RED to stand out
-   (card R8fUBHPd, was orange). */
 .race-control-msg.rc-orange,
 .race-control-msg.rc-orange .race-control-text {
     color: #ff4040;
 }
 
-/* Predicted-rank rows — rendered inline as race-control-msg's so they
-   share font + sizing with regular race control messages. Spans inside
-   each row are fixed-width for vertical alignment. */
 .race-control-msg.pecking-header .race-control-text {
     color: var(--text-primary);
 }
 
 .race-control-msg.pecking-row .race-control-time {
     font-size: 14px;
-    font-weight: normal;
+    font-weight: var(--fw-normal);
     color: var(--text-secondary);
     width: 28px;
     text-align: right;
@@ -145,14 +137,13 @@
 
 .pecking-team {
     font-size: 14px;
-    font-weight: normal;
+    font-weight: var(--fw-normal);
     text-transform: uppercase;
-    width: 150px;  /* fits "RED BULL RACING" (longest) at 14px sans-serif */
+    width: 150px;
     white-space: nowrap;
     overflow: hidden;
 }
 
-/* Confidence dot — opacity set inline from 0..1 normalised value. */
 .pecking-conf {
     margin-left: auto;
     font-size: 12px;
@@ -162,30 +153,25 @@
 
 .pecking-gap {
     font-size: 14px;
-    font-weight: normal;
+    font-weight: var(--fw-normal);
     color: var(--text-secondary);
     width: 44px;
     text-align: right;
 }
 
-/* Tab split — Messages / Pecking order / Championship.
- * Tabs sit to the right of the tile title; panes are mutually
- * exclusive (= only the .active pane is shown). */
 .rc-tabs {
     display: inline-flex;
     gap: 3px;
     margin-left: 12px;
     border-bottom: 1px solid rgba(255, 255, 255, 0.2);
 }
-/* Old-school tabs: top/left/right border, darker inactive, lighter active, the baseline runs
-   under the strip but is broken under the active tab. */
 .rc-tabs .tile-btn {
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.2);
     border-radius: 5px 5px 0 0;
     color: var(--text-secondary);
     padding: 4px 11px 5px;
-    margin-bottom: -1px;   /* overlap the strip baseline */
+    margin-bottom: -1px;
 }
 .rc-tabs .tile-btn:hover {
     background: rgba(255, 255, 255, 0.09);
@@ -195,7 +181,7 @@
 .rc-tabs .tile-btn.active {
     background: rgba(255, 255, 255, 0.15);
     color: var(--text-primary);
-    border-bottom-color: transparent;   /* break the baseline under the active tab */
+    border-bottom-color: transparent;
 }
 
 .rc-pane { display: none; }
@@ -209,9 +195,6 @@
     text-align: center;
 }
 
-/* Championship pane — two columns (drivers / constructors), each
- * independently scrollable so a long list in one doesn't push the
- * other. Tight spacing prevents line wraps on long team names. */
 .rc-champ-pane.active { display: flex; height: 100%; }
 .rc-champ-cols {
     display: flex;
@@ -227,11 +210,11 @@
 }
 .rc-champ-col-title {
     font-size: 11px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     color: var(--text-secondary);
     text-transform: uppercase;
     letter-spacing: 0.05em;
-    padding: 4px 0 6px 22px;       /* indent to align with rows below the colour bar */
+    padding: 4px 0 6px 22px;
     position: sticky;
     top: 0;
     background: var(--bg-primary, #0a0a0a);
@@ -259,7 +242,6 @@
     text-overflow: ellipsis;
     color: var(--text-primary);
 }
-/* Points expected to be won today (blank for non-scorers). */
 .rc-champ-today {
     flex: 0 0 26px;
     text-align: right;
@@ -267,16 +249,14 @@
     font-variant-numeric: tabular-nums;
     font-size: 11px;
 }
-/* Projected total points after today. */
 .rc-champ-pts {
     flex: 0 0 34px;
     text-align: right;
     color: var(--text-primary);
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     font-variant-numeric: tabular-nums;
     padding-left: 4px;
 }
-/* Championship position change. */
 .rc-champ-change {
     flex: 0 0 28px;
     text-align: right;

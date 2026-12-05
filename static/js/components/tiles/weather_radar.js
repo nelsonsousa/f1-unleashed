@@ -1,41 +1,28 @@
-/**
- * Weather Tile
- *
- * Listens to: weatherData
- * Displays weather info in tile header (2 lines) and wind arrow over track SVG.
- */
-
 (function() {
+    const messageBus = F1Unleashed.messageBus;
     const state = {
         weather: {},
         trackSvgLoaded: false,
-        // Radar overlay polling state
-        year: null,
-        eventName: null,
-        sessionType: null,
-        radarTimer: null,
-        radarObjectUrls: {},   // layer name → blob URL currently in use
-        radarTileId: {},       // layer → currently-shown tile id (skip redundant swaps)
-        lastRadarClockMs: null,// playback-clock ms at the last radar refresh
-        // Geographic alignment state — set once SVG + extent are both known.
         svgWidthM: null,
         svgHeightM: null,
-        svgViewBoxAspect: null,  // viewBox.width / viewBox.height
-        trackRotation: 0,        // SVG data-rotation (deg) baked into the track
+        svgViewBoxAspect: null,
+        trackRotation: 0,
         tileWidthM: null,
-        circuitFracX: 0.5,       // circuit position within the 2x2 z14 composite
-        circuitFracY: 0.5,       // (0..1 from NW corner); from /radar/extent
-        extentFetched: false,
-        // Weather-forecast widget (card 118) — also drives the current-condition "Now" (card Bx8ki87i)
-        forecastFetched: false,
-        forecastSnapshots: null,
+        circuitFracX: 0.5,
+        circuitFracY: 0.5,
+        forecastSlots: null,
     };
 
-    const RADAR_POLL_INTERVAL_MS = 30000;
-    // Refresh the tile each time the PLAYBACK clock advances this much, so the
-    // overlay keeps up at high replay speeds (real-time polling can't).
-    const RADAR_CLOCK_STEP_MS = 30000;
-    const RADAR_LAYERS = ["precipitationIntensity"];
+    const MINI_RADAR_LOOK = {
+        background: '#05060a',
+        ringColor: 'rgba(255, 255, 255, 0.35)',
+        bullseyeFill: 'rgba(0, 0, 0, 0.5)',
+        bullseyeOutline: '#ffffff',
+        bullseyeOutlineWidthPx: 3,
+        thinRingWidth: 0.5,
+        overdraw: 1.5,
+        displayPx: 96,
+    };
 
     function handleWeather(data) {
         if (!data || typeof data !== 'object') return;
@@ -46,451 +33,481 @@
     function updateDisplay() {
         const w = state.weather;
 
-        // Header data items
         const set = (id, val, suffix) => {
             const el = document.getElementById(id);
             if (el) el.textContent = val != null ? `${val}${suffix || ''}` : '--';
         };
 
-        set('liveAirTemp', w.airTemp, '\u00b0');
-        set('liveTrackTemp', w.trackTemp, '\u00b0');
+        set('liveAirTemp', w.airTemp, '°');
+        set('liveTrackTemp', w.trackTemp, '°');
         set('liveHumidity', w.humidity, '%');
         set('livePressure', w.pressure, '');
-        set('liveWind', w.windSpeed ? `${w.windSpeed} kph` : null);
 
-        // Wind arrow
-        updateWindArrow(w.windDirection, w.windSpeed);
+        updateWindIndicator(w.windDirection, w.windSpeed);
 
-        // Rainfall indicator (server emits `rain` as a number, 0 or 1)
         const rainfall = Number(w.rain) > 0;
         const container = document.getElementById('weatherRadarMap');
         if (container) {
             container.classList.toggle('raining', rainfall);
         }
-        // Track rainfall transitions so the radar poll can throttle when
-        // it's been dry for a while (= avoid needless refetches when the
-        // picture won't change). See fetchAndShowRadar.
         if (rainfall) {
             state.lastRainfallTs = Date.now();
         }
         state.rainfall = rainfall;
+
+        positionWeatherOverlay();
     }
 
-    function updateWindArrow(direction, speed) {
-        // Mount the arrow inline IMMEDIATELY after the wind-speed
-        // value (#liveWind), inside the same .weather-live-item span.
-        // No circle border \u2014 just the arrow glyph, sized to match the
-        // surrounding text so it reads as a continuation of the value.
-        const windSpan = document.getElementById('liveWind');
-        if (!windSpan) return;
-        const item = windSpan.parentElement;
-        if (!item) return;
-
-        let arrow = item.querySelector('.wind-arrow');
-        if (!arrow) {
-            arrow = document.createElement('span');
-            arrow.className = 'wind-arrow';
-            // Narrow filled triangle (base = \u00bd width) so direction reads
-            // clearly. Points up by default; viewBox centred on (12, 12)
-            // so we can rotate-in-place. CSS sizes it at 1em.
-            arrow.innerHTML = `<svg viewBox="0 0 24 24"><path d="M12 2 L17 22 L7 22 Z" fill="currentColor" class="wind-pointer"/></svg>`;
-            // Insert directly AFTER the wind speed text node.
-            windSpan.insertAdjacentElement('afterend', arrow);
-        }
-
-        if (direction != null) {
-            const pointer = arrow.querySelector('.wind-pointer');
-            if (pointer) {
-                pointer.setAttribute('transform', `rotate(${direction}, 12, 12)`);
-            }
-            arrow.style.display = '';
-            arrow.title = `Wind: ${speed || '?'} kph from ${direction}\u00b0`;
-        } else {
-            arrow.style.display = 'none';
-        }
+    function getNorthHeadingDeg() {
+        const rotor = document.getElementById('trackCompassRotor');
+        const transform = rotor && rotor.getAttribute('transform');
+        const m = transform && /rotate\(\s*(-?[\d.]+)/.exec(transform);
+        return m ? parseFloat(m[1]) : 0;
     }
 
-    // Read viewBox + data-scale from the MAIN track-map SVG to align
-    // the Tomorrow.io tile at the same metres-per-pixel scale. Wired
-    // into the MutationObserver further down — fires once when the
-    // track-map SVG mounts.
+    function updateWindIndicator(windFromDeg, speed) {
+        const overlay = document.getElementById('windOverlay');
+        const icon = document.getElementById('windIndicatorIcon');
+        const speedEl = document.getElementById('liveWind');
+        const label = document.getElementById('liveWindDir');
+        if (!overlay || !icon || !label) return;
+        if (windFromDeg == null) {
+            overlay.hidden = true;
+            return;
+        }
+        overlay.hidden = false;
+        positionWindOverlay(overlay);
+        if (speedEl) speedEl.textContent = speed != null ? `${speed} kph` : '--';
+        const screenDeg = (windFromDeg + getNorthHeadingDeg() + 360) % 360;
+        icon.style.transform = `rotate(${screenDeg.toFixed(0)}deg)`;
+        label.textContent = compass16(windFromDeg);
+        icon.setAttribute('aria-label', label.textContent);
+    }
+
+    function positionWindOverlay(overlay) {
+        if (hasAnchorClass(overlay) || overlay.style.left) return;
+        const compass = document.getElementById('trackCompass');
+        const compassHasRight = compass && compass.classList.contains('pos-top-right');
+        overlay.classList.toggle('pos-top-right', compassHasRight);
+        overlay.classList.toggle('pos-top-left', !compassHasRight);
+    }
+
     function extractMainTrackDimensions(svgEl) {
         if (state.trackSvgLoaded || !svgEl) return;
         const vb = (svgEl.getAttribute('viewBox') || '').split(/\s+/).map(Number);
         const trackRoot = svgEl.querySelector('#track-root');
         const dataScale = parseFloat(trackRoot?.dataset?.scale || '');
         if (vb.length !== 4 || !(dataScale > 0)) return;
-        // SVG raw coords are 0.1 m units; data-scale = viewBox-units
-        // per raw-unit, so width-in-metres = viewBox_w / data_scale / 10.
         state.svgWidthM = vb[2] / dataScale / 10;
         state.svgHeightM = vb[3] / dataScale / 10;
         state.svgViewBoxAspect = vb[2] / vb[3];
-        // The track geometry is baked pre-rotated by data-rotation (deg, in
-        // F1's y-up frame, then y-flipped to SVG). The radar tile is north-up,
-        // so it must be rotated by -data-rotation to share the track's
-        // orientation. See maybeApplyAlignment.
         state.trackRotation = parseFloat(trackRoot?.dataset?.rotation || '') || 0;
         state.trackSvgLoaded = true;
-        // Contours that arrived before the track SVG mounted are buffered by the track-map tile
-        // (F1TrackMap.setRainContours) and injected when its rain layer builds. (card zdXIoU5O)
     }
 
-    async function fetchRadarExtent() {
-        if (state.extentFetched || !state.eventName) return;
-        state.extentFetched = true;
-        try {
-            const url = `/api/v1/weather/radar/extent?event_name=${encodeURIComponent(state.eventName)}`;
-            const resp = await fetch(url);
-            if (!resp.ok) return;
-            const data = await resp.json();
-            state.tileWidthM = data.tile_width_m;
-            if (data.circuit_frac_x != null) state.circuitFracX = data.circuit_frac_x;
-            if (data.circuit_frac_y != null) state.circuitFracY = data.circuit_frac_y;
-            maybeApplyAlignment();
-        } catch (e) {
-            // Silently fail; SVG stays at default size.
-        }
+    function handleRadarExtent(data) {
+        if (!data || typeof data !== 'object') return;
+        if (data.tile_width_m != null) state.tileWidthM = data.tile_width_m;
+        if (data.circuit_frac_x != null) state.circuitFracX = data.circuit_frac_x;
+        if (data.circuit_frac_y != null) state.circuitFracY = data.circuit_frac_y;
     }
 
-    function maybeApplyAlignment() {
-        if (!state.svgWidthM || !state.tileWidthM || !state.svgViewBoxAspect) return;
-        const container = document.getElementById('weatherRadarMap');
-        if (!container) return;
-        // Use the MAIN track SVG (in #trackMap) for pixel dimensions —
-        // the weather tile is now a full-cover overlay over that map,
-        // so its rendered metres-per-pixel matches the main SVG's, not
-        // the (now-removed) mini-SVG that used to live inside the tile.
-        const trackMap = document.getElementById('trackMap');
-        const svg = trackMap && trackMap.querySelector('svg');
-        if (!svg) return;
-        const elW = svg.clientWidth, elH = svg.clientHeight;
-        if (elW < 4 || elH < 4) {
-            requestAnimationFrame(maybeApplyAlignment);
-            return;
-        }
-        // The SVG element preserves its viewBox aspect (preserveAspectRatio
-        // = "meet" by default), so the actual content is letterboxed
-        // inside the element box. Compute the real pixel width of the
-        // rendered viewBox content:
-        const elAspect = elW / elH;
-        let contentPxW;
-        if (elAspect > state.svgViewBoxAspect) {
-            // Element is wider than content → height-bound; horizontal padding
-            contentPxW = elH * state.svgViewBoxAspect;
-        } else {
-            // Element is taller than content → width-bound; vertical padding
-            contentPxW = elW;
-        }
-        // Pixels per metre at which the track is actually rendered.
-        const ppm = contentPxW / state.svgWidthM;
-        // Match the tile's pixel size to the same scale.
-        const tilePx = state.tileWidthM * ppm;
-        container.style.setProperty('--tile-size-px', `${tilePx.toFixed(1)}px`);
-        // Pin the tile's circuit point (not its centre) to the track centre,
-        // and rotate the north-up tile to the track's orientation. The CSS
-        // does the geometry: translate(-fx,-fy) lands the circuit point on the
-        // container centre, then rotate(-data-rotation) spins the tile about
-        // that point. See weather_radar.css .weather-radar-tile.
-        container.style.setProperty('--tile-fx', state.circuitFracX.toFixed(4));
-        container.style.setProperty('--tile-fy', state.circuitFracY.toFixed(4));
-        container.style.setProperty('--tile-rot', `${(-state.trackRotation).toFixed(2)}deg`);
+    const MINI_RADAR_WINDOWS_KM = [20, 40, 60, 80, 100];
+    const MINI_RADAR_DEFAULT_WINDOW_KM = 40;
+    const MINI_RADAR_DEFAULT_WIDTH_M = 100000;
+    const MINI_RADAR_DEFAULT_BULLSEYE_M = 1500;
+    const MINI_RADAR_RING_STEP_KM = 5;
+    const MINI_RADAR_PLAY_MS = 800;
+    const MINI_RADAR_PLAY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4l13 8-13 8z"/></svg>';
+    const MINI_RADAR_PAUSE_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>';
+
+    function miniRadarWindows(maxWindowKm) {
+        const limit = Math.min(100, Number.isFinite(maxWindowKm) ? maxWindowKm : 100);
+        const levels = MINI_RADAR_WINDOWS_KM.filter((km) => km <= limit);
+        return levels.length ? levels : [MINI_RADAR_WINDOWS_KM[0]];
     }
 
-    // Re-apply alignment on viewport resize so the tile keeps the
-    // correct metres-per-pixel scale as the weather container reflows.
-    let resizeRafId = null;
-    window.addEventListener('resize', () => {
-        if (resizeRafId) return;
-        resizeRafId = requestAnimationFrame(() => {
-            resizeRafId = null;
-            maybeApplyAlignment();
-        });
-    });
+    function miniRadarClampWindow(km, maxWindowKm) {
+        const levels = miniRadarWindows(maxWindowKm);
+        let best = levels[0];
+        for (const lv of levels) {
+            if (Math.abs(lv - km) < Math.abs(best - km)) best = lv;
+        }
+        return best;
+    }
 
-    // ── Weather-condition icon ───────────────────────────────────────
-    // The radar overlay shows rain only; the overall sky condition
-    // (clear, cloud, rain, night) is shown as an icon top-left of the
-    // map. Hourly conditions for the circuit come from /api/v1/weather
-    // (Open-Meteo) and are indexed by the playback clock, so the icon is
-    // correct on replays as well as live.
+    function miniRadarStepWindow(km, dir, maxWindowKm) {
+        const levels = miniRadarWindows(maxWindowKm);
+        const at = levels.indexOf(miniRadarClampWindow(km, maxWindowKm));
+        return levels[Math.min(Math.max(at + dir, 0), levels.length - 1)];
+    }
 
-    const CONDITION_ICONS = {
-        'sun': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M2 12h2M20 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4"/></svg>',
-        'moon': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
-        'cloud': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
-        'partly-day': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.3"/><path d="M6 1.8v1.5M6 8.7v1.5M1.8 6h1.5M8.7 6h1.5M3 3l1 1M9 3 8 4"/><path vector-effect="non-scaling-stroke" transform="translate(6.5 8) scale(0.6)" d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
-        'partly-night': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path vector-effect="non-scaling-stroke" transform="scale(0.5)" d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/><path vector-effect="non-scaling-stroke" transform="translate(6.5 8) scale(0.6)" d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/></svg>',
-        'rain': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="16" y1="13" x2="16" y2="21"/><line x1="8" y1="13" x2="8" y2="21"/><line x1="12" y1="15" x2="12" y2="23"/><path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25"/></svg>',
-        'thunder': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 16.9A5 5 0 0 0 18 7h-1.26a8 8 0 1 0-11.62 9"/><polyline points="13 11 9 17 15 17 11 23"/></svg>',
-        'snow': '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 17.58A5 5 0 0 0 18 8h-1.26A8 8 0 1 0 4 16.25"/><line x1="8" y1="16" x2="8.01" y2="16"/><line x1="8" y1="20" x2="8.01" y2="20"/><line x1="12" y1="18" x2="12.01" y2="18"/><line x1="12" y1="22" x2="12.01" y2="22"/><line x1="16" y1="16" x2="16.01" y2="16"/><line x1="16" y1="20" x2="16.01" y2="20"/></svg>',
+    function miniRadarRingRadii(winKm) {
+        const out = [];
+        const max = Math.SQRT2 * winKm / 2;
+        for (let i = 1; i * MINI_RADAR_RING_STEP_KM <= max + 1e-6; i++) {
+            out.push({ km: i * MINI_RADAR_RING_STEP_KM, thin: i % 2 === 1 });
+        }
+        return out;
+    }
+
+    function miniRadarBullseyeKm(bullseyeM) {
+        const m = Number(bullseyeM);
+        return (m > 0 ? m : MINI_RADAR_DEFAULT_BULLSEYE_M) / 1000;
+    }
+
+    function miniRadarScaleText(winKm) {
+        return `\u2190 ${winKm} km \u2192`;
+    }
+
+    function miniRadarView(fx, fy, widthM, winKm, rasterPx) {
+        const metersPerPx = widthM / rasterPx;
+        return {
+            srcCx: fx * rasterPx,
+            srcCy: fy * rasterPx,
+            halfCrop: winKm * 1000 / 2 / metersPerPx,
+            winKm,
+        };
+    }
+
+    function miniRadarOrder(frames) {
+        return frames
+            .map((f, i) => ({ f, i, t: Date.parse(f.valid_time) }))
+            .sort((a, b) => (a.t - b.t) || (a.i - b.i))
+            .map((x) => x.f);
+    }
+
+    function miniRadarSelectIndex(frames, selectedFile) {
+        if (!frames.length) return -1;
+        if (selectedFile) {
+            const at = frames.findIndex((f) => f.file === selectedFile);
+            if (at >= 0) return at;
+        }
+        const now = frames.findIndex((f) => f.kind === 'now');
+        if (now >= 0) return now;
+        let last = -1;
+        frames.forEach((f, i) => { if (f.kind !== 'fcst') last = i; });
+        return last >= 0 ? last : 0;
+    }
+
+    function miniRadarNextIndex(i, n) {
+        return n > 0 ? (i + 1) % n : -1;
+    }
+
+    function miniRadarGmtOffsetMs(str) {
+        const m = typeof str === 'string' && str.match(/^(-?)(\d+):(\d+):(\d+)$/);
+        if (!m) return 0;
+        const ms = ((+m[2] * 60 + +m[3]) * 60 + +m[4]) * 1000;
+        return m[1] ? -ms : ms;
+    }
+
+    function miniRadarLocalHHMM(validTime, offsetMs) {
+        const t = Date.parse(validTime);
+        if (!Number.isFinite(t)) return '--:--';
+        const d = new Date(t + offsetMs);
+        const p = (n) => String(n).padStart(2, '0');
+        return `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
+    }
+
+    const mini = {
+        visible: false,
+        frames: [],
+        geometry: null,
+        winKm: MINI_RADAR_DEFAULT_WINDOW_KM,
+        selectedFile: null,
+        shownFile: null,
+        playing: false,
+        userPaused: false,
+        timer: null,
+        gen: 0,
+        cache: new Map(),
+        pending: new Map(),
     };
 
-    // WMO weather code → [icon key, label]. Open-Meteo `is_day` is 1/0.
-    function conditionFor(code, isDay) {
-        const day = isDay !== 0;
-        if (code <= 1) return day ? ['sun', 'Clear'] : ['moon', 'Clear'];
-        if (code === 2) return day ? ['partly-day', 'Partly cloudy']
-                                   : ['partly-night', 'Partly cloudy'];
-        if (code === 45 || code === 48) return ['cloud', 'Fog'];
-        if (code === 3) return ['cloud', 'Overcast'];
-        if (code >= 95) return ['thunder', 'Thunderstorm'];
-        if ((code >= 71 && code <= 77) || code === 85 || code === 86)
-            return ['snow', 'Snow'];
-        return ['rain', 'Rain'];
+    function miniRadarGeometry() {
+        const g = mini.geometry || {};
+        return {
+            widthM: g.width_m || MINI_RADAR_DEFAULT_WIDTH_M,
+            fx: g.circuit_frac_x != null ? g.circuit_frac_x : state.circuitFracX,
+            fy: g.circuit_frac_y != null ? g.circuit_frac_y : state.circuitFracY,
+            rasterPx: g.raster_px > 0 ? g.raster_px : null,
+            bullseyeKm: miniRadarBullseyeKm(g.bullseye_m),
+            maxWindowKm: g.max_window_km != null ? Number(g.max_window_km) : 100,
+        };
     }
 
-    // The current condition ("Now") and the 15'/30'/60' forecast now come from ONE source: the
-    // captured forecast snapshots (weather_forecast.jsonl), replayed from cache and indexed by the
-    // playback clock. The old separate live Open-Meteo hourly fetch is gone. (card Bx8ki87i)
-
-    // ── Weather forecast widget (card 118) ───────────────────────────
-    // Captured live (Open-Meteo minutely_15) and indexed by the playback clock.
-    // Shows Now + In 15'/30'/60'. Rain probability shown for wet slots.
-    let _lastForecastFetchMs = 0;
-    async function fetchForecast() {
-        // Replay: the file already holds every snapshot, so one fetch is enough.
-        // Live: the capture keeps appending (~every 10 min), so re-fetch every few
-        // minutes to pick up snapshots covering the advancing clock — otherwise the
-        // one-shot early fetch (e.g. right after a mid-session restart) goes stale
-        // and the slot lookup runs off its ~2 h horizon, so the 15'/30'/60' icons
-        // vanish leaving only "Now". (a4QfXvwZ)
-        const nowMs = messageBus.clockTime ? messageBus.clockTime.getTime() : 0;
-        if (state.forecastFetched
-            && !(messageBus.isLive && nowMs - _lastForecastFetchMs > 5 * 60000)) return;
-        state.forecastFetched = true;
-        _lastForecastFetchMs = nowMs;
-        const sess = new URLSearchParams(window.location.search).get('session');
-        if (!sess) return;
-        try {
-            const r = await fetch(`/api/v1/weather/forecast?session=${encodeURIComponent(sess)}`);
-            if (!r.ok) return;   // 204 = nothing captured
-            state.forecastSnapshots = (await r.json()).snapshots || [];
-            updateForecast();
-        } catch (e) { /* ignore */ }
+    function miniRadarLimit() {
+        return miniRadarGeometry().maxWindowKm;
     }
 
-    // Parse a snapshot's `captured` stamp, tolerating already-written files where
-    // it's malformed with BOTH an offset and 'Z' (e.g. "…+00:00Z"): strip the
-    // redundant trailing Z so Date.parse doesn't return NaN. (a4QfXvwZ)
-    function _parseCaptured(s) {
-        return Date.parse(String(s || '').replace(/([+-]\d{2}:\d{2})Z$/, '$1'));
+    function miniRadarHeading() {
+        const meta = F1Unleashed.tiles.trackMap && F1Unleashed.tiles.trackMap.getTrackMetadata
+            ? F1Unleashed.tiles.trackMap.getTrackMetadata() : null;
+        if (!meta) return 0;
+        return ((Number(meta.north_heading_deg) || 0) - (Number(meta.rotation_deg) || 0) + 360) % 360;
     }
 
-    function _snapshotAt(clockMs) {
-        const snaps = state.forecastSnapshots;
-        if (!snaps || !snaps.length) return null;
-        // Prefer the most-recently-captured snapshot that still covers the clock +
-        // 60-min horizon; fall back to the latest captured at/before the clock (or
-        // the first) so an off-horizon stale snapshot doesn't blank the slots. (a4QfXvwZ)
-        const horizon = clockMs + 60 * 60000;
-        let covering = null, latest = null;
-        for (const s of snaps) {
-            if (_parseCaptured(s.captured) > clockMs) break;
-            latest = s;
-            const t = s.time;
-            if (t && t.length && Date.parse(t[t.length - 1] + 'Z') >= horizon) covering = s;
+    function loadMiniRadarFrame(frame) {
+        const file = frame.file;
+        if (mini.cache.has(file)) return Promise.resolve(mini.cache.get(file));
+        if (mini.pending.has(file)) return mini.pending.get(file);
+        const sid = (F1Unleashed.config || {}).sessionId || '';
+        if (!sid && !frame.url) return Promise.resolve(null);
+        const url = frame.url || (`/api/v1/weather/radar/frame?session=${encodeURIComponent(sid)}` +
+                    `&file=${encodeURIComponent(file)}`);
+        const p = (async () => {
+            try {
+                const resp = await fetch(url);
+                if (resp.status !== 200) return null;
+                const bitmap = await createImageBitmap(await resp.blob());
+                if (mini.frames.some((f) => f.file === file)) mini.cache.set(file, bitmap);
+                return bitmap;
+            } catch (e) {
+                return null;
+            } finally {
+                mini.pending.delete(file);
+            }
+        })();
+        mini.pending.set(file, p);
+        return p;
+    }
+
+    function drawMiniRadar(canvas, bitmap, view, heading, bullseyeKm) {
+        const ctx = canvas.getContext('2d');
+        const W = canvas.width, H = canvas.height;
+        const cx = W / 2, cy = H / 2;
+        const pxPerKm = W / view.winKm;
+        const pxScale = W / (canvas.clientWidth || MINI_RADAR_LOOK.displayPx);
+        ctx.clearRect(0, 0, W, H);
+        ctx.fillStyle = MINI_RADAR_LOOK.background;
+        ctx.fillRect(0, 0, W, H);
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, W, H);
+        ctx.clip();
+        ctx.translate(cx, cy);
+        ctx.rotate(heading * Math.PI / 180);
+        ctx.translate(-cx, -cy);
+        if (bitmap) {
+            const over = MINI_RADAR_LOOK.overdraw;
+            const half = view.halfCrop * over;
+            ctx.imageSmoothingEnabled = false;
+            ctx.drawImage(bitmap, view.srcCx - half, view.srcCy - half, half * 2, half * 2,
+                          cx - W * over / 2, cy - H * over / 2, W * over, H * over);
         }
-        return covering || latest || snaps[0];
+        ctx.restore();
+
+        ctx.strokeStyle = MINI_RADAR_LOOK.ringColor;
+        for (const ring of miniRadarRingRadii(view.winKm)) {
+            ctx.lineWidth = pxScale * (ring.thin ? MINI_RADAR_LOOK.thinRingWidth : 1);
+            ctx.beginPath();
+            ctx.arc(cx, cy, ring.km * pxPerKm, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+        ctx.lineWidth = pxScale;
+        ctx.beginPath();
+        ctx.moveTo(cx, 0); ctx.lineTo(cx, H);
+        ctx.moveTo(0, cy); ctx.lineTo(W, cy);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, bullseyeKm * pxPerKm, 0, Math.PI * 2);
+        ctx.fillStyle = MINI_RADAR_LOOK.bullseyeFill;
+        ctx.fill();
+        ctx.strokeStyle = MINI_RADAR_LOOK.bullseyeOutline;
+        ctx.lineWidth = MINI_RADAR_LOOK.bullseyeOutlineWidthPx * pxScale;
+        ctx.stroke();
     }
 
-    // A weather-icon row: Now (current condition) + 15'/30'/60' forecast. No title.
-    function updateForecast() {
+    function updateMiniRadarControls() {
+        const limit = miniRadarLimit();
+        mini.winKm = miniRadarClampWindow(mini.winKm, limit);
+        const zin = document.getElementById('miniRadarZoomIn');
+        const zout = document.getElementById('miniRadarZoomOut');
+        const play = document.getElementById('miniRadarPlay');
+        const levels = miniRadarWindows(limit);
+        if (zin) zin.disabled = mini.winKm <= levels[0];
+        if (zout) zout.disabled = mini.winKm >= levels[levels.length - 1];
+        if (play) {
+            play.innerHTML = mini.playing ? MINI_RADAR_PAUSE_ICON : MINI_RADAR_PLAY_ICON;
+            play.title = mini.playing ? 'Pause' : 'Play';
+        }
+    }
+
+    function setMiniRadarLabel(frame) {
+        const timeEl = document.getElementById('miniRadarTime');
+        const scaleEl = document.getElementById('miniRadarScale');
+        const off = miniRadarGmtOffsetMs(messageBus.gmtOffset);
+        if (timeEl) timeEl.textContent = frame ? miniRadarLocalHHMM(frame.valid_time, off) : '';
+        if (scaleEl) scaleEl.textContent = frame ? miniRadarScaleText(mini.winKm) : '';
+    }
+
+    async function showMiniRadarFrame() {
+        if (!mini.visible || !mini.frames.length) return;
+        const canvas = document.getElementById('miniRadarCanvas');
+        if (!canvas) return;
+        updateMiniRadarControls();
+        const frame = mini.frames[miniRadarSelectIndex(mini.frames, mini.selectedFile)];
+        const gen = ++mini.gen;
+        const bitmap = await loadMiniRadarFrame(frame);
+        if (gen !== mini.gen || !mini.visible || !bitmap) return;
+        const g = miniRadarGeometry();
+        const view = miniRadarView(g.fx, g.fy, g.widthM, mini.winKm, g.rasterPx || bitmap.width);
+        drawMiniRadar(canvas, bitmap, view, miniRadarHeading(), g.bullseyeKm);
+        mini.shownFile = frame.file;
+        setMiniRadarLabel(frame);
+    }
+
+    function startMiniRadarPlay() {
+        if (mini.playing || !mini.frames.length) return;
+        mini.playing = true;
+        mini.selectedFile = mini.frames[miniRadarSelectIndex(mini.frames, mini.selectedFile)].file;
+        mini.timer = setInterval(() => {
+            const i = miniRadarSelectIndex(mini.frames, mini.selectedFile);
+            mini.selectedFile = mini.frames[miniRadarNextIndex(i, mini.frames.length)].file;
+            showMiniRadarFrame();
+        }, MINI_RADAR_PLAY_MS);
+    }
+
+    function stopMiniRadarPlay() {
+        if (mini.timer) clearInterval(mini.timer);
+        mini.timer = null;
+        mini.playing = false;
+    }
+
+    function hideMiniRadar() {
+        stopMiniRadarPlay();
+        mini.userPaused = false;
+        mini.visible = false;
+        mini.frames = [];
+        mini.geometry = null;
+        mini.selectedFile = null;
+        mini.shownFile = null;
+        mini.gen++;
+        mini.cache.clear();
+        const el = document.getElementById('miniRadar');
+        if (el) el.hidden = true;
+    }
+
+    function applyMiniRadar(msg) {
+        if (!msg.visible || !Array.isArray(msg.frames) || !msg.frames.length) {
+            hideMiniRadar();
+            return;
+        }
+        mini.visible = true;
+        mini.frames = miniRadarOrder(msg.frames);
+        if (msg.geometry) mini.geometry = msg.geometry;
+        const keep = new Set(mini.frames.map((f) => f.file));
+        for (const k of [...mini.cache.keys()]) if (!keep.has(k)) mini.cache.delete(k);
+        if (mini.selectedFile && !keep.has(mini.selectedFile)) mini.selectedFile = null;
+        const el = document.getElementById('miniRadar');
+        if (el) {
+            const wasHidden = el.hidden;
+            el.hidden = false;
+            if (wasHidden) positionMiniRadar(el);
+        }
+        showMiniRadarFrame();
+        mini.frames.forEach((f) => { loadMiniRadarFrame(f); });
+        if (!mini.userPaused) startMiniRadarPlay();
+    }
+
+    function onMiniRadarAction(act) {
+        if (!mini.visible) return;
+        if (act === 'clock') {
+            mini.userPaused = true;
+            stopMiniRadarPlay();
+            mini.selectedFile = null;
+        } else if (act === 'play') {
+            if (mini.playing) {
+                mini.userPaused = true;
+                stopMiniRadarPlay();
+            } else {
+                mini.userPaused = false;
+                startMiniRadarPlay();
+            }
+        } else if (act === 'zin') {
+            mini.winKm = miniRadarStepWindow(mini.winKm, -1, miniRadarLimit());
+        } else if (act === 'zout') {
+            mini.winKm = miniRadarStepWindow(mini.winKm, 1, miniRadarLimit());
+        } else {
+            return;
+        }
+        showMiniRadarFrame();
+    }
+
+    const miniRadarEl = document.getElementById('miniRadar');
+    if (miniRadarEl) {
+        miniRadarEl.addEventListener('click', (e) => {
+            const btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+            if (btn) onMiniRadarAction(btn.dataset.act);
+        });
+    }
+
+    function positionMiniRadar(el) {
+        if (window.OverlayPlacement && positionWeatherOverlay()) return;
+        const weatherOverlay = document.getElementById('weatherOverlay');
+        const weatherHasBR = weatherOverlay && weatherOverlay.classList.contains('anchor-bottom-right');
+        el.classList.remove('pos-bottom-right', 'pos-bottom-left', 'pos-top-right', 'pos-top-left');
+        el.classList.add(weatherHasBR ? 'pos-bottom-left' : 'pos-bottom-right');
+    }
+
+    const ICON_BASE = '/static/images/weather/';
+
+    function handleForecast(data) {
+        if (!data || !Array.isArray(data.slots)) return;
+        state.forecastSlots = data.slots;
+        renderForecast();
+    }
+
+    function renderForecast() {
         const el = document.getElementById('weatherForecast');
         if (!el) return;
+        const slots = state.forecastSlots;
+        if (!slots || !slots.length) { el.classList.add('hidden'); return; }
 
-        // Gate the WHOLE widget (now + forecast) on a captured snapshot that COVERS the clock.
-        // Forecast capture can begin after the session data stream does, so early in the session
-        // the only snapshots are in the future — and a future reading must NEVER be shown as the
-        // current condition. If no snapshot's window contains the clock, show nothing. (user)
-        const clock = messageBus.clockTime;
-        const snaps = state.forecastSnapshots;
-        let snap = null, c = -1;
-        if (clock && snaps && snaps.length) {
-            const clockMs = clock.getTime();
-            snap = _snapshotAt(clockMs);
-            if (snap && snap.time && snap.time.length) {
-                const times = snap.time.map(t => Date.parse(t + 'Z'));   // UTC, no 'Z'
-                for (let i = 0; i < times.length; i++) { if (times[i] <= clockMs) c = i; else break; }
-            }
-        }
-        if (c < 0) { el.classList.add('hidden'); return; }
-
-        // Everything comes from the covering snapshot. is_day drives the day/night icon variant;
-        // snapshots captured before is_day was added default to day. (card Bx8ki87i)
-        const isDayAt = (i) => (snap.is_day && snap.is_day[i] != null) ? snap.is_day[i] : 1;
-        const slotAt = (i) => {
-            if (i < 0 || i >= snap.weather_code.length) return null;
-            const [key, label] = conditionFor(snap.weather_code[i], isDayAt(i));
-            const wet = key === 'rain' || key === 'thunder' || key === 'snow';
-            const prob = snap.precipitation_probability ? snap.precipitation_probability[i] : null;
-            return { key, label, wet, prob };
-        };
-        // "Now" = the covering snapshot's current slot, shown as an icon only (no probability chip).
-        const now = slotAt(c);
-        if (!now) { el.classList.add('hidden'); return; }
-        now.wet = false; now.prob = null;
-        // 15'/30'/60' indexed forward. Show whatever resolves — NOT all-or-nothing — so a +60' slot
-        // past the snapshot's 2 h horizon doesn't hide the rest. (a4QfXvwZ)
-        const f15 = slotAt(c + 1), f30 = slotAt(c + 2), f60 = slotAt(c + 4);
-
-        let slots = [['Now', now]];
-        if (f15) slots.push(["15'", f15]);
-        if (f30) slots.push(["30'", f30]);
-        if (f60) slots.push(["60'", f60]);
-
-        const rows = slots.map(([when, s]) =>
+        const rows = slots.map((s) =>
             `<div class="wf-slot" title="${s.label}">` +
-            `<span class="wf-when">${when}</span>` +
-            `<span class="wf-icon">${CONDITION_ICONS[s.key]}</span>` +
+            `<span class="wf-when">${s.when}</span>` +
+            `<span class="wf-icon"><img src="${ICON_BASE}${s.key}.svg" width="24" height="24" alt="${s.label}"></span>` +
             (s.wet && s.prob != null ? `<span class="wf-rain">${s.prob}%</span>` : '') +
             `</div>`).join('');
         el.innerHTML = `<div class="wf-slots">${rows}</div>`;
         el.classList.remove('hidden');
+        positionWeatherOverlay();
     }
-
-    // The widget is driven off the playback clock (`clock:update` fires every tick), so it appears
-    // as soon as the clock and the captured forecast are both ready, and tracks slot boundaries on
-    // replay/seek.
-    messageBus.on('clock:update', (data) => {
-        if (!data || !data.time) return;
-        fetchForecast();
-        updateForecast();
-        // Drive the radar tile off the PLAYBACK clock (not wall-clock) so it
-        // keeps pace at 1×–50×. Gate on clock delta to avoid refetching every
-        // tick; force-fetch bypasses the real-time dry-skip throttle, and the
-        // tile-id guard in fetchLayer skips redundant image swaps.
-        if (!state.year || !state.eventName || !state.sessionType) return;
-        const clockMs = data.time.getTime();
-        if (state.lastRadarClockMs == null ||
-            Math.abs(clockMs - state.lastRadarClockMs) >= RADAR_CLOCK_STEP_MS) {
-            state.lastRadarClockMs = clockMs;
-            fetchAndShowRadar(true);
-        }
-    });
 
     messageBus.on('weatherData', handleWeather);
+    messageBus.on('weatherRadarExtent', handleRadarExtent);
+    messageBus.on('weatherForecast', handleForecast);
+    messageBus.on('weatherTiles', handleWeatherTile);
 
-    // ── Radar tile polling ───────────────────────────────────────────
-    // We learn the session identifiers from sessionInfo + the URL; once
-    // all three are known, poll the radar endpoint every 30 s and
-    // overlay the returned PNG behind the track SVG.
-
-    messageBus.on('meetingName', (name) => {
-        if (!name) return;
-        state.eventName = name;
-        fetchRadarExtent();
-        maybeStartRadarPolling();
-    });
-
-    messageBus.on('sessionInfo', (data) => {
-        if (!data || typeof data !== 'object') return;
-        if (data.sessionName) state.sessionType = data.sessionName;
-        if (state.year == null) {
-            const params = new URLSearchParams(window.location.search);
-            const sn = params.get('session') || '';
-            const m = sn.match(/^(\d{4})_/);
-            if (m) state.year = parseInt(m[1], 10);
-        }
-        fetchRadarExtent();
-        maybeStartRadarPolling();
-    });
-
-    function maybeStartRadarPolling() {
-        if (state.radarTimer) return;
-        if (!state.year || !state.eventName || !state.sessionType) return;
-        fetchAndShowRadar(true);   // initial paint: always fetch, unthrottled
-        state.radarTimer = setInterval(() => fetchAndShowRadar(false),
-                                       RADAR_POLL_INTERVAL_MS);
+    function setTrackRain(trackRain) {
+        const tm = F1Unleashed.tiles.trackMap;
+        if (tm && tm.setTrackRain) tm.setTrackRain(trackRain || null);
     }
 
-    async function fetchAndShowRadar(force = false) {
-        // The dry-skip throttle only governs the periodic poll — it must
-        // never suppress a fetch that's needed NOW (initial paint, or a
-        // playback skip, where the clock jumped and the tile must change).
-        if (force) {
-            state.drySkipCount = 0;
-            await Promise.all(RADAR_LAYERS.map(fetchLayer));
+    function handleWeatherTile(data) {
+        if (!data || typeof data !== 'object') return;
+        const radar = data.miniRadar && typeof data.miniRadar === 'object' ? data.miniRadar : null;
+        if (radar) applyMiniRadar(radar);
+        if (data.clear) {
+            setTrackRain(null);
+            updateRainAlert(data.alert || null);
             return;
         }
-        // Throttle when it's been dry for a while: after 10 min of no
-        // local rainfall AND no rainfall ever observed this session,
-        // skip the fetch entirely — the picture won't change. Keep one
-        // refresh per minute as a safety net so we catch incoming rain.
-        const DRY_SKIP_MS = 10 * 60 * 1000;
-        const now = Date.now();
-        const wasEverRaining = state.lastRainfallTs != null;
-        const longDry = wasEverRaining
-            ? (now - state.lastRainfallTs) > DRY_SKIP_MS
-            : true;
-        if (!state.rainfall && longDry) {
-            // Decimate fetches: only every Nth poll. Counter survives
-            // because closure state persists.
-            state.drySkipCount = (state.drySkipCount || 0) + 1;
-            if (state.drySkipCount % 4 !== 0) return;   // 30s × 4 = 2 min
-        } else {
-            state.drySkipCount = 0;
-        }
-        await Promise.all(RADAR_LAYERS.map(fetchLayer));
+        if (!data.file) return;
+        updateRainAlert(data.alert);
+        setTrackRain(data.trackRain);
     }
 
-    // ── SVG precipitation contours (card Q046I51N) ───────────────────
-    // The server converts the contours into the TRACK's coordinate system and
-    // ships ready-to-inject SVG (+ a rain alert). The client just drops it into
-    // #track-root, so the single track transform (rotate·scale·y-flip) drives
-    // BOTH the track and the rain — no client-side coordinate maths.
-    const SVGNS = 'http://www.w3.org/2000/svg';
-
-    async function fetchLayer(layer) {
-        // Replays: ask for the contour set closest to the current playback clock
-        // so the rain matches what was overhead then. Live: omit `t`.
-        let tParam = '';
-        if (messageBus.clockTime) tParam = `&t=${messageBus.clockTime.getTime()}`;
-        const sid = (window.SESSION_CONFIG || {}).sessionId || '';
-        const url = `/api/v1/weather/radar/contours?session=${encodeURIComponent(sid)}` +
-                    `&layer=${encodeURIComponent(layer)}${tParam}&_=${Date.now()}`;
-        try {
-            const resp = await fetch(url);
-            if (resp.status === 204) { clearRadarLayer(layer); return; }
-            if (resp.status !== 200) return;
-            const tileId = resp.headers.get('X-Tile-Id');
-            if (tileId && state.radarTileId[layer] === tileId) return;
-            const data = await resp.json();      // { svg, alert }
-            state.radarTileId[layer] = tileId;
-            showRadarLayer(layer, data);
-        } catch (e) {
-            // Network blip — next tick retries.
-        }
-    }
-
-    function clearRadarLayer(layer) {
-        if (window.F1TrackMap && window.F1TrackMap.setRainContours) {
-            window.F1TrackMap.setRainContours('');
-        }
-        delete state.radarTileId[layer];
-        updateRainAlert(null);
-    }
-
-    // Rain alert — same badge language as the position-outage warning, in blue.
-    // Server computes the nearest-rain direction + distance (closest wins,
-    // heaviest breaks ties) in the contour payload's `alert`; the client renders
-    // a water-drop, the text, and a set of arrows marching the way the rain is
-    // moving in (its bearing, toward the circuit).
     const COMPASS_16 = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE',
                         'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
     const compass16 = (deg) => COMPASS_16[Math.round((deg % 360) / 22.5) % 16];
-    // Shared icon files (static SVGs in /static/images/icons — no need to build
-    // them every time; a style change to the drop/chevrons is a change to the
-    // file, like a CSS change). width/height pin their size regardless of CSS.
     const RAIN_DROP_ICON =
         '<img class="rain-alert-icon" src="/static/images/icons/rain-drop.svg" ' +
         'width="36" height="36" alt="">';
-    const RAIN_APPROACH_ARROWS =
-        '<img class="rain-alert-arrows" src="/static/images/icons/rain-chevrons.svg" ' +
-        'width="36" height="36" alt="">';
 
     function updateRainAlert(alert) {
-        // The alert lives in the shared alerts box (#trackAlerts), stacked with
-        // the position warning and any future alerts.
         const container = document.getElementById('trackAlerts');
         if (!container) return;
         let el = document.getElementById('rainAlert');
@@ -502,74 +519,34 @@
             container.appendChild(el);
         }
         el.classList.remove('hidden');
-        // Overhead needs no direction — drop the chevrons entirely.
-        if (alert.over_circuit) {
-            el.innerHTML = RAIN_DROP_ICON +
-                '<span class="rain-alert-msg">Rain detected! Currently overhead</span>';
+        const put = (msg) => { el.innerHTML = RAIN_DROP_ICON + `<span class="rain-alert-msg">${msg}</span>`; };
+        const asText = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        if (alert.over_circuit) { put('Rain detected! Currently over circuit'); return; }
+        if (alert.over_text) {
+            const over = asText(alert.over_text);
+            put(over.startsWith('near ')
+                ? `Rain detected! Currently over circuit ${over}`
+                : `Rain detected! Currently over ${over}`);
             return;
         }
-        const msg = `Rain detected! Currently at ${(alert.distance_m / 1000).toFixed(1)} km ` +
-              `${compass16(alert.bearing_deg)} of circuit edge`;
-        // The chevrons travel the way the rain is moving — its bearing toward the
-        // circuit (bearing + 180). That heading is geographic (North-up), but the
-        // track map is drawn rotated by the circuit's data-rotation, so apply the
-        // same rotation to land the chevrons in the on-screen direction.
-        el.style.setProperty('--arrow-deg',
-            `${(alert.bearing_deg + 180 - state.trackRotation) % 360}deg`);
-        el.innerHTML = RAIN_DROP_ICON +
-            `<span class="rain-alert-msg">${msg}</span>` + RAIN_APPROACH_ARROWS;
+        const d = alert.distance_m;
+        const dist = d < 1000 ? '&lt;1km' : `${(d / 1000).toFixed(1)}km`;
+        put(alert.near_corner
+            ? `Rain detected! Currently ${dist} ${compass16(alert.bearing_deg)} of ${asText(alert.near_corner)}`
+            : `Rain detected! Currently ${dist} ${compass16(alert.bearing_deg)} of circuit edge`);
     }
-
-    // Replays: refresh the radar tile immediately on a seek so we don't
-    // wait up to RADAR_POLL_INTERVAL_MS to show the right rain.
-    messageBus.on('state:seek-complete', () => {
-        if (state.year && state.eventName && state.sessionType) {
-            if (messageBus.clockTime) state.lastRadarClockMs = messageBus.clockTime.getTime();
-            fetchAndShowRadar(true);   // skip: force the tile to the new clock
-        }
-    });
-
-    function showRadarLayer(layer, data) {
-        // Server already put the contours in the track's coordinate system. The track-map tile
-        // owns the rain layer (a dedicated overlay SVG behind the track lines, card zdXIoU5O) and
-        // buffers the body until the track SVG has mounted; we just hand it the markup.
-        updateRainAlert(data.alert);
-        if (window.F1TrackMap && window.F1TrackMap.setRainContours) {
-            window.F1TrackMap.setRainContours(data.svg || '');
-        }
-    }
-
-    // Drive the rain-drop fall off the PLAYBACK clock, not wall-clock — so it slows with slow-mo
-    // replay and stays correct in a sped-up capture. The server no longer ships a SMIL animation;
-    // each frame we scroll every rain <pattern> by one tile per RAIN_FALL_MS of CONTENT time,
-    // preserving its wind rotation (data-rot). (card ru7Zv0G9)
-    const RAIN_FALL_MS = 600;   // one tile-drop cycle per 0.6 s of playback time
-    function animateRain() {
-        const patterns = document.querySelectorAll('#trackMap .track-rain-layer pattern');
-        if (patterns.length && messageBus.clockTime) {
-            const t = messageBus.clockTime.getTime();
-            const phase = (t % RAIN_FALL_MS) / RAIN_FALL_MS;
-            for (const p of patterns) {
-                const rot = p.getAttribute('data-rot') || '0';
-                const tile = parseFloat(p.getAttribute('width')) || 0;
-                const off = (phase * tile).toFixed(1);
-                p.setAttribute('patternTransform', `rotate(${rot}) translate(0, ${off})`);
-            }
-        }
-        requestAnimationFrame(animateRain);
-    }
-    requestAnimationFrame(animateRain);
 
     messageBus.on('state:reset', () => {
         state.weather = {};
-        state.lastRadarClockMs = null;
-        RADAR_LAYERS.forEach(clearRadarLayer);
+        state.forecastSlots = null;
+        setTrackRain(null);
+        updateRainAlert(null);
+        const fEl = document.getElementById('weatherForecast');
+        if (fEl) fEl.classList.add('hidden');
+        hideMiniRadar();
+        const windEl = document.getElementById('windOverlay');
+        if (windEl) windEl.hidden = true;
     });
-
-    // =========================================================================
-    // Overlay placement — pick a corner / edge that doesn't overlap the
-    // track SVG. Run once the track is rendered, and re-run on resize.
-    // =========================================================================
 
     const ANCHOR_CLASSES = [
         'anchor-top-left', 'anchor-top-right',
@@ -580,11 +557,92 @@
 
     function applyAnchor(overlay, anchor) {
         for (const cls of ANCHOR_CLASSES) overlay.classList.remove(cls);
+        overlay.style.left = overlay.style.top = overlay.style.right = overlay.style.bottom = '';
+        overlay.style.transform = '';
         overlay.classList.add(anchor);
     }
 
-    // Sample points along every track path and count how many fall
-    // inside the candidate overlay rect. Lower score = less overlap.
+    function applyRect(overlay, rect) {
+        for (const cls of ANCHOR_CLASSES) overlay.classList.remove(cls);
+        overlay.style.left = `${rect.left}px`;
+        overlay.style.top = `${rect.top}px`;
+        overlay.style.right = 'auto';
+        overlay.style.bottom = 'auto';
+        overlay.style.transform = 'none';
+    }
+
+    function renderedTrackWidth(trackSvg) {
+        let widest = 0;
+        for (const p of trackSvg.querySelectorAll('path.track, path.track-outline')) {
+            const m = p.getScreenCTM && p.getScreenCTM();
+            if (!m) continue;
+            const sw = parseFloat(getComputedStyle(p).strokeWidth);
+            if (!(sw > 0)) continue;
+            widest = Math.max(widest, sw * Math.sqrt(Math.abs(m.a * m.d - m.b * m.c)));
+        }
+        return widest;
+    }
+
+    function hasAnchorClass(overlay) {
+        return ANCHOR_CLASSES.some((cls) => overlay.classList.contains(cls));
+    }
+
+    const placementState = { previous: {} };
+    const POS_CLASSES = ['pos-top-left', 'pos-top-right', 'pos-bottom-left', 'pos-bottom-right'];
+
+    function trackPolyline(trackSvg, origin) {
+        const pts = [];
+        for (const p of trackSvg.querySelectorAll('path.track')) {
+            const len = p.getTotalLength ? p.getTotalLength() : 0;
+            const m = p.getScreenCTM && p.getScreenCTM();
+            if (!len || !m) continue;
+            const samples = 160;
+            for (let i = 0; i < samples; i++) {
+                const s = p.getPointAtLength((len * i) / samples).matrixTransform(m);
+                pts.push([s.x - origin.left, s.y - origin.top]);
+            }
+        }
+        return pts;
+    }
+
+    function placeWithAlgorithm(trackContainer, trackSvg) {
+        const OP = window.OverlayPlacement;
+        if (!OP) return false;
+        const c = trackContainer.getBoundingClientRect();
+        const polyline = trackPolyline(trackSvg, c);
+        if (polyline.length < 2) return false;
+        const specs = [
+            { id: 'forecast', el: document.getElementById('weatherOverlay'), pad: 6 },
+            { id: 'radar', el: document.getElementById('miniRadar') },
+            { id: 'north', el: document.getElementById('trackCompass'), cornersFirst: true },
+            { id: 'wind', el: document.getElementById('windOverlay') },
+        ];
+        const overlays = [];
+        for (const spec of specs) {
+            if (!spec.el || spec.el.hidden) continue;
+            const r = spec.el.getBoundingClientRect();
+            if (!r.width || !r.height) continue;
+            overlays.push({ id: spec.id, el: spec.el, pad: spec.pad, cornersFirst: spec.cornersFirst,
+                            width: r.width, height: r.height });
+        }
+        if (!overlays.length || overlays[0].id !== 'forecast') return false;
+        const result = OP.placeOverlays({
+            polyline,
+            trackWidth: renderedTrackWidth(trackSvg),
+            container: { width: c.width, height: c.height },
+            overlays,
+            previous: placementState.previous,
+        });
+        for (const ov of overlays) {
+            const res = result[ov.id];
+            placementState.previous[ov.id] = res.key;
+            for (const cls of POS_CLASSES) ov.el.classList.remove(cls);
+            if (res.anchor) applyAnchor(ov.el, res.anchor);
+            else applyRect(ov.el, res.rect);
+        }
+        return true;
+    }
+
     function overlapScore(trackSvg, overlayRect) {
         if (!trackSvg) return 0;
         const paths = trackSvg.querySelectorAll('#track-sectors .track, #track-outline');
@@ -593,7 +651,7 @@
         for (const p of paths) {
             const len = p.getTotalLength ? p.getTotalLength() : 0;
             if (!len) continue;
-            const samples = 60;  // 60 samples per path → cheap, accurate enough
+            const samples = 60;
             for (let i = 0; i <= samples; i++) {
                 const pt = p.getPointAtLength((len * i) / samples);
                 const screenPt = pt.matrixTransform(p.getScreenCTM());
@@ -630,9 +688,10 @@
         const trackContainer = document.getElementById('trackMap');
         if (!overlay || !trackContainer) return;
         const trackSvg = trackContainer.querySelector('svg');
-        if (!trackSvg) return;  // track not loaded yet
+        if (!trackSvg) return;
         const overlayRect0 = overlay.getBoundingClientRect();
         if (!overlayRect0.width || !overlayRect0.height) return;
+        if (placeWithAlgorithm(trackContainer, trackSvg)) return true;
         const size = { width: overlayRect0.width, height: overlayRect0.height };
         let best = null;
         let bestScore = Infinity;
@@ -644,20 +703,19 @@
             if (score < bestScore) { best = anchor; bestScore = score; }
         }
         if (best) applyAnchor(overlay, best);
+        if (F1Unleashed.tiles.trackMap && F1Unleashed.tiles.trackMap.repositionCompass) {
+            F1Unleashed.tiles.trackMap.repositionCompass();
+        }
+        const windOverlay = document.getElementById('windOverlay');
+        if (windOverlay && !windOverlay.hidden) positionWindOverlay(windOverlay);
     }
 
-    // Watch for the track SVG to be appended (track_map.js sets
-    // innerHTML on #trackMap after fetching the circuit SVG).
     const trackMapEl = document.getElementById('trackMap');
     if (trackMapEl && typeof MutationObserver !== 'undefined') {
         const mo = new MutationObserver(() => {
             const svg = trackMapEl.querySelector('svg');
             if (svg) {
-                // Defer one tick so the SVG has its final layout.
                 requestAnimationFrame(() => {
-                    // Pull the metres-per-pixel scale from the main
-                    // track SVG so the weather radar tile aligns at the
-                    // same scale (replaces the old mini-SVG loader).
                     extractMainTrackDimensions(svg);
                     positionWeatherOverlay();
                 });
@@ -665,9 +723,14 @@
         });
         mo.observe(trackMapEl, { childList: true, subtree: true });
     }
-    // Re-position on viewport resize (tile width can change with the layout).
     window.addEventListener('resize', () => {
         requestAnimationFrame(positionWeatherOverlay);
     });
+    window.addEventListener('overlays:relayout', () => {
+        requestAnimationFrame(positionWeatherOverlay);
+    });
+    if (trackMapEl && typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(() => requestAnimationFrame(positionWeatherOverlay)).observe(trackMapEl);
+    }
 
 })();

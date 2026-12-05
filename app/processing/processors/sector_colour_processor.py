@@ -1,26 +1,4 @@
-"""
-Sector Colour Processor — per-sector colour for the S1/S2/S3 cells.
-
-Subscribes (wildcard) to: driverSectors:{num}, driverLaps:{num},
-                          driverStatus:{num}, standings, qualifyingPart
-Emits: driverSectorColour:{num}  [c0, c1, c2]   (per-sector colour class or null)
-
-Reference:
-  practice/qualifying : best overall sector time — per sector, min across drivers;
-                        reset each Q part.
-  race                : the FASTEST sector time on the SAME lap — per sector, min
-                        across the field, stored per lap (lap N vs lap N). Monotonic,
-                        so it stays stable when a car ahead clears its sectors.
-Bands (Δ = driver_sector − reference):
-    <= 0    purple   (fastest overall / at-or-faster-than the leader's sector)
-    < 0.1   blue
-    < 0.2   green
-    < 0.5   yellow
-    < 1.0   orange
-    >= 1.0  red
-In/out/stop laps → white (driverStatus OUT/PIT/STOP — the current-lap signal, which
-the per-lap classification can't give until the lap completes).
-"""
+"""Sector colour processor."""
 
 from datetime import datetime
 from typing import Any, Optional
@@ -35,65 +13,55 @@ def _parse_sector_ms(v: Any) -> Optional[int]:
     if not isinstance(v, str) or not v.strip():
         return None
     try:
-        return round(float(v) * 1000)   # sector strings are seconds, e.g. "25.108"
+        return round(float(v) * 1000)
     except ValueError:
         return None
 
 
 class SectorColourProcessor(Processor):
-    """Per-sector colour vs best-overall (P/Q) or the leader's same-lap (race)."""
-
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)
         self._is_race = session_type == "race"
-        self._sectors: dict[str, list] = {}          # num -> [ms|None x3]
-        self._lap: dict[str, int] = {}               # num -> currentLap (fallback)
-        self._display_lap: dict[str, int] = {}       # num -> lap the shown sectors belong to
+        self._sectors: dict[str, list] = {}
+        self._lap: dict[str, int] = {}
+        self._display_lap: dict[str, int] = {}
         self._status: dict[str, Optional[str]] = {}
-        self._best_sec: list = [None, None, None]     # P/Q best overall per sector
-        self._fastest_sec: dict[int, list] = {}       # race: lap -> [min ms per sector across field]
+        self._best_sec: list = [None, None, None]
+        self._fastest_sec: dict[int, list] = {}
         self._part: Optional[int] = None
-        self._emitted: dict[str, tuple] = {}          # dedup
+        self._emitted: dict[str, tuple] = {}
 
     def subscribe(self) -> None:
-        self._bus.on("*", self._handle)
+        self._bus.on("driverSectors:*", self._on_sectors, priority=1)
+        self._bus.on("driverLaps:*", self._on_laps, priority=1)
+        self._bus.on("driverSectorLap:*", self._on_sector_lap, priority=1)
+        self._bus.on("driverStatus:*", self._on_status, priority=1)
+        self._bus.on("qualifyingPart", self._on_part, priority=1)
 
-    def _handle(self, topic: str, data: Any, clock_time: datetime) -> None:
-        if topic.startswith("driverSectors:"):
-            self._on_sectors(topic.split(":", 1)[1], data, clock_time)
-        elif topic.startswith("driverLaps:"):
-            self._on_laps(topic.split(":", 1)[1], data)
-        elif topic.startswith("driverSectorLap:"):
-            num = topic.split(":", 1)[1]
-            if isinstance(data, int):
-                self._display_lap[num] = data
-        elif topic.startswith("driverStatus:"):
-            self._on_status(topic.split(":", 1)[1], data, clock_time)
-        elif topic == "qualifyingPart":
-            self._on_part(data, clock_time)
+    def _on_sector_lap(self, num: str, data: Any, clock_time: datetime) -> None:
+        if isinstance(data, int):
+            self._display_lap[num] = data
 
-    def _on_laps(self, num: str, data: Any) -> None:
+    def _on_laps(self, num: str, data: Any, clock_time: datetime) -> None:
         if isinstance(data, dict) and data.get("currentLap") is not None:
             self._lap[num] = data["currentLap"]
 
     def _seclap(self, num: str):
-        """Lap the SHOWN sectors belong to (from sector_timing's display lap) — the
-        reference must key off this, not currentLap, which runs one ahead of the
-        sticky sectors at the S/F boundary. Falls back to currentLap pre-first-emit."""
+        """Seclap."""
         return self._display_lap.get(num, self._lap.get(num))
 
     def _on_status(self, num: str, data: Any, clock_time: datetime) -> None:
         st = data if isinstance(data, str) else None
         if st != self._status.get(num):
             self._status[num] = st
-            self._emit(num, clock_time)               # white toggle
+            self._emit(num, clock_time)
 
     def _on_part(self, data: Any, clock_time: datetime) -> None:
         part = data if isinstance(data, int) else None
         if part == self._part:
             return
         self._part = part
-        self._best_sec = [None, None, None]           # best sectors reset per part
+        self._best_sec = [None, None, None]
         for num in list(self._sectors):
             self._emit(num, clock_time)
 
@@ -107,15 +75,15 @@ class SectorColourProcessor(Processor):
         self._sectors[num] = vals
         recompute_all = False
         if self._is_race:
-            lap = self._seclap(num)                    # fastest sector on the SAME lap
+            lap = self._seclap(num)
             if lap is not None:
                 fs = self._fastest_sec.setdefault(lap, [None, None, None])
                 for i in range(3):
                     if vals[i] is not None and (fs[i] is None or vals[i] < fs[i]):
                         fs[i] = vals[i]
-                        recompute_all = True           # same-lap fastest sector improved
+                        recompute_all = True
         else:
-            for i in range(3):                        # P/Q best overall per sector
+            for i in range(3):
                 if vals[i] is not None and (self._best_sec[i] is None or vals[i] < self._best_sec[i]):
                     self._best_sec[i] = vals[i]
                     recompute_all = True
@@ -143,9 +111,6 @@ class SectorColourProcessor(Processor):
         vals = self._sectors.get(num)
         if not vals:
             return [None, None, None]
-        # P/Q whites out/in/stop laps here (status = the real-time signal). Races keep
-        # DEFAULT band colours on in/out laps; their retired/stopped white comes from
-        # sector_timing's white flag instead. (user 2026-07-08)
         if not self._is_race and self._status.get(num) in WHITE_STATUS:
             return ["white" if v is not None else None for v in vals]
         out = [None, None, None]

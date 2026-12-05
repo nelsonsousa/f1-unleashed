@@ -1,11 +1,4 @@
-"""
-Playback Clock for session replay.
-
-Maintains current time, speed (playback 1x-10x; the setter clamps to 0.1x-60x
-as a hard bound), play/pause state.
-The SessionEngine calls tick() on each iteration to advance the clock
-and determine which messages should be dispatched.
-"""
+"""Clock."""
 
 from datetime import datetime, timedelta
 from enum import Enum
@@ -19,39 +12,33 @@ class ClockState(str, Enum):
 
 
 class PlaybackClock:
-    """UTC-based playback clock with speed control."""
+    """Playback clock."""
 
-    def __init__(self, start_time: datetime, display_delay_ms: int = 2000):
-        # Session timeline
+    def __init__(self, start_time: datetime):
         self._start_time = start_time
-        self._display_delay = timedelta(milliseconds=display_delay_ms)
-
-        # Clock starts at start_time + display_delay so display time = start_time
-        self._current_time = start_time + self._display_delay
-
-        # Playback control
+        self._current_time = start_time
         self._state = ClockState.PAUSED
         self._speed = 1.0
-        self._last_tick_real: Optional[float] = None  # time.monotonic() value
+        self._last_tick_real: Optional[float] = None
 
     @property
     def current_time(self) -> datetime:
-        """Current clock time (UTC)."""
+        """Current time."""
         return self._current_time
 
     @property
     def display_time(self) -> datetime:
-        """Display time = clock time minus delay."""
-        return self._current_time - self._display_delay
+        """Display time."""
+        return self._current_time
 
     @property
     def start_time(self) -> datetime:
-        """Session start time."""
+        """Start time."""
         return self._start_time
 
     @property
     def offset_seconds(self) -> float:
-        """Current offset from start in seconds (based on display time)."""
+        """Offset seconds."""
         return max(0.0, (self.display_time - self._start_time).total_seconds())
 
     @property
@@ -64,7 +51,6 @@ class PlaybackClock:
 
     @speed.setter
     def speed(self, value: float):
-        # Flush elapsed time at old speed before changing
         if self._state == ClockState.PLAYING and self._last_tick_real is not None:
             now = time.monotonic()
             elapsed = now - self._last_tick_real
@@ -73,17 +59,16 @@ class PlaybackClock:
         self._speed = max(0.1, min(value, 60.0))
 
     def play(self) -> None:
-        """Start or resume playback."""
+        """Play."""
         if self._state == ClockState.PLAYING:
             return
         self._state = ClockState.PLAYING
         self._last_tick_real = time.monotonic()
 
     def pause(self) -> None:
-        """Pause playback."""
+        """Pause."""
         if self._state == ClockState.PAUSED:
             return
-        # Flush any elapsed time
         if self._last_tick_real is not None:
             now = time.monotonic()
             elapsed = now - self._last_tick_real
@@ -92,7 +77,7 @@ class PlaybackClock:
         self._last_tick_real = None
 
     def tick(self) -> datetime:
-        """Advance the clock based on real elapsed time. Returns current clock time."""
+        """Tick."""
         if self._state == ClockState.PLAYING and self._last_tick_real is not None:
             now = time.monotonic()
             elapsed = now - self._last_tick_real
@@ -101,12 +86,12 @@ class PlaybackClock:
         return self._current_time
 
     def seek_to(self, display_time: datetime) -> None:
-        """Seek to a specific display time."""
-        self._current_time = display_time + self._display_delay
+        """Seek to."""
+        self._current_time = display_time
         if self._state == ClockState.PLAYING:
             self._last_tick_real = time.monotonic()
 
     def seek_to_offset(self, offset_seconds: float) -> None:
-        """Seek to a specific offset from session start."""
+        """Seek to offset."""
         target = self._start_time + timedelta(seconds=offset_seconds)
         self.seek_to(target)

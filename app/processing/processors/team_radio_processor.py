@@ -1,15 +1,4 @@
-"""Team Radio Processor (card 8) — playback events for downloaded clips.
-
-Subscribes to: TeamRadio
-Emits: teamRadio  { num, file }   at the clip's broadcast Utc, so the client
-       plays it time-aligned and ducks the commentary while it runs.
-
-The initial subscribe carries a LIST of pre-session BACKLOG clips (older
-broadcasts whose Utc is the snapshot time, not the real airing time) — those are
-still downloaded (live_capture / team_radio) but are NOT emitted for playback.
-Incremental updates arrive as a DICT, one clip at a time as it airs live —
-those are emitted at their Utc. Deduped by Path.
-"""
+"""Team radio processor."""
 
 import os
 from datetime import datetime
@@ -27,8 +16,6 @@ def _parse_utc(s: Any) -> Optional[datetime]:
 
 
 class TeamRadioProcessor(Processor):
-    """Emit a `teamRadio` play event per live radio clip, at its broadcast Utc."""
-
     def __init__(self, bus: SessionMessageBus, session_type: str):
         super().__init__(bus, session_type)
         self._seen: set[str] = set()
@@ -40,8 +27,6 @@ class TeamRadioProcessor(Processor):
         if not isinstance(data, dict):
             return
         caps = data.get("Captures")
-        # LIST = initial subscribe backlog (pre-session) → seen-only, no playback.
-        # DICT = incremental live clips → emit at their Utc.
         backlog = isinstance(caps, list)
         if backlog:
             items = caps
@@ -62,5 +47,5 @@ class TeamRadioProcessor(Processor):
             self._bus.emit("teamRadio", {
                 "num": str(c.get("RacingNumber") or ""),
                 "file": os.path.basename(path),
-                "utc": c.get("Utc") or "",   # for list ordering / time display
+                "utc": c.get("Utc") or "",
             }, utc)

@@ -1,42 +1,38 @@
-/* Loading message */
+
+:root {
+  --flag-red: #e10600;
+  --flag-yellow: #ffd700;
+  --flag-blink-ms: 500;
+  --flag-blink-count: 2;
+  --flag-glow-px: 8px;
+  --flag-glow-opacity: 1;
+  --flag-solid-glow-px: 0px;
+}
+
 .track-map .loading-message {
   color: var(--text-muted);
   padding: 8px;
 }
 
-/* Track styles (stroke-widths set by JS after measuring rendered size) */
 .track-outline {
   fill: none;
   stroke: #DDD;
   stroke-linecap: butt;
   stroke-linejoin: miter;
 }
-.track {
+g.track {
   fill: none;
   stroke: #666;
   stroke-linecap: butt;
   stroke-linejoin: miter;
 }
 
-/* Mini-map (dashboard clone) — its own line palette: centre line = background,
-   outline = text-primary. */
-.mini-map .track { stroke: var(--bg-primary); }
+.mini-map path.track { stroke: var(--bg-primary); }
 .mini-map .track-outline { stroke: var(--text-primary); }
 
-/* Mini-map outage notice — the same message as the main map, centred in the small box.
-   Two classes (higher specificity) so it wins over the base .pos-warning defined later. */
-.pos-warning.mini-pos-warning {
-    top: 50%;
-    bottom: auto;
-    transform: translate(-50%, -50%);
-    max-width: 94%;
-    text-align: center;
-}
-
-/* Marker styles - hidden by default */
 .corner-marker,
-.marshal-sector-marker,
-.marshal-light-marker {
+.marshall-sector-marker,
+.marshall-light-marker {
   display: none;
 }
 
@@ -44,39 +40,31 @@
   fill: #2563eb;
   stroke: #1d4ed8;
 }
-.corner-label {
-  fill: white;
-  font-family: Arial, sans-serif;
-  font-size: 11px;
-  font-weight: bold;
-  text-anchor: middle;
-}
 
-.marshal-sector-bg {
+.marshall-sector-bg {
   fill: #f97316;
   stroke: #ea580c;
 }
-.marshal-sector-label {
+.marshall-sector-label {
   fill: white;
-  font-family: Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 9px;
-  font-weight: bold;
+  font-weight: var(--fw-bold);
   text-anchor: middle;
 }
 
-.marshal-light-bg {
+.marshall-light-bg {
   fill: #22c55e;
   stroke: #16a34a;
 }
-.marshal-light-label {
+.marshall-light-label {
   fill: white;
-  font-family: Arial, sans-serif;
+  font-family: var(--font-sans);
   font-size: 8px;
-  font-weight: bold;
+  font-weight: var(--fw-bold);
   text-anchor: middle;
 }
 
-/* Start/finish marker */
 .checker-border {
   fill: none;
   stroke: #CCC;
@@ -95,14 +83,16 @@
   stroke-linejoin: miter;
 }
 
-/* Sector flag states */
-.sector-yellow {
-  stroke: #ffd700 !important;
-  filter: drop-shadow(0 0 4px #ffd700);
-}
-
 .sector-double-yellow {
   animation: sector-double-yellow-blink 0.5s ease-in-out infinite;
+}
+
+.marshall-sector.sector-yellow {
+  stroke: #ffd700;
+}
+
+.sector-yellow-outline {
+  stroke: #ffd700 !important;
 }
 
 @keyframes sector-double-yellow-blink {
@@ -116,14 +106,16 @@
   }
 }
 
-/* Track-wide flag blink */
-.flag-blink .track,
-.flag-blink .track-outline {
+g.track.flag-blink .track-outline {
   stroke: var(--flag-color, #ffd700) !important;
-  filter: drop-shadow(0 0 8px var(--flag-color, #ffd700));
+  filter: drop-shadow(0 0 var(--flag-glow-px) color-mix(in srgb, var(--flag-color, #ffd700) calc(var(--flag-glow-opacity) * 100%), transparent));
 }
 
-/* Track Map Container */
+g.track.flag-solid .track-outline {
+  stroke: var(--flag-color, #ffd700) !important;
+  filter: drop-shadow(0 0 var(--flag-solid-glow-px) color-mix(in srgb, var(--flag-color, #ffd700) calc(var(--flag-glow-opacity) * 100%), transparent));
+}
+
 .track-map {
   width: 100%;
   height: 100%;
@@ -141,58 +133,117 @@
   height: auto;
 }
 
-/* Rain + marker overlays: transparent SVGs stacked on the track SVG, each with its box synced
-   (via JS vars) to the track SVG's rendered rect so their viewBoxes map to identical pixels.
-   Rain repaints only on a radar update, markers only on a move — never the track layer.
-   Stacking: rain BEHIND the track lines (z 1) < track (z 2) < markers (z 3).
-   (cards zdXIoU5O rain, z9L5gqpj markers) */
 .track-map svg.track-base-layer { position: relative; z-index: 2; }
 .track-map svg.track-rain-layer,
+.track-map canvas.track-rain-canvas,
 .track-map svg.track-marker-layer {
   position: absolute;
   left: var(--ov-left, 0); top: var(--ov-top, 0);
   width: var(--ov-w, 100%); height: var(--ov-h, 100%);
   max-width: none; max-height: none;
-  pointer-events: none;   /* transparent areas pass clicks through; markers re-enable below */
+  pointer-events: none;
 }
 .track-map svg.track-rain-layer   { z-index: 1; }
+.track-map canvas.track-rain-canvas { z-index: 1; }
 .track-map svg.track-marker-layer { z-index: 3; }
 .track-map svg.track-marker-layer .car-marker { pointer-events: auto; cursor: pointer; }
 
-.track-map .calibrating {
+.track-map svg.track-compass {
+    position: absolute;
+    top: 8px;
+    width: 50px;
+    height: 50px;
+    min-width: 50px;
+    min-height: 50px;
+    max-width: 50px;
+    max-height: 50px;
+    z-index: 15;
+    pointer-events: none;
+    color: #d7dbe4;
+}
+.track-compass[hidden] { display: none; }
+.track-compass.pos-top-left { left: 8px; }
+.track-compass.pos-top-right { left: auto; right: 8px; }
+.track-map svg.track-compass.anchor-top-left { top:8px; left:8px; right:auto; bottom:auto; }
+.track-map svg.track-compass.anchor-top-right { top:8px; right:8px; left:auto; bottom:auto; }
+.track-map svg.track-compass.anchor-bottom-left { bottom:8px; left:8px; top:auto; right:auto; }
+.track-map svg.track-compass.anchor-bottom-right { bottom:8px; right:8px; top:auto; left:auto; }
+.track-map svg.track-compass.anchor-top-mid { top:8px; left:50%; right:auto; bottom:auto; transform:translateX(-50%); }
+.track-map svg.track-compass.anchor-bottom-mid { bottom:8px; left:50%; right:auto; top:auto; transform:translateX(-50%); }
+.track-map svg.track-compass.anchor-left-mid { top:50%; left:8px; right:auto; bottom:auto; transform:translateY(-50%); }
+.track-map svg.track-compass.anchor-right-mid { top:50%; right:8px; left:auto; bottom:auto; transform:translateY(-50%); }
+.compass-n-label {
+    fill: currentColor;
+    font-size: 8px;
+    font-weight: var(--fw-bold);
+    font-family: var(--font-sans);
+}
+.compass-ring {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1;
+}
+.compass-tick {
+    stroke: currentColor;
+    stroke-width: 1;
+}
+.compass-needle {
+    fill: currentColor;
+    transition: transform 0.2s ease-out;
+}
+
+.calibrating {
   position: absolute;
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
   z-index: 10;
-  background: rgba(0,0,0,0.7);
-  padding: 8px 16px;
-  border-radius: 4px;
-}
-
-.calibrating {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
-  color: var(--text-muted);
-  font-size: 12px;
+  padding: 14px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: var(--fw-bold);
+  line-height: 1.2;
   pointer-events: none;
+  background: rgba(64, 64, 64, 0.75);
+  color: var(--text-secondary);
+  border: 1px solid var(--text-secondary);
 }
 
-/* Car Markers */
+.map-status {
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+  justify-content: center;
+  text-align: center;
+}
+
+.map-status[hidden] {
+  display: none;
+}
+
+.dashboard-container {
+  position: relative;
+}
+
+.dashboard-container > .map-status {
+  top: auto;
+  bottom: 8px;
+  transform: translateX(-50%);
+}
+
+.track-map:has(> .map-status:not([hidden])) > .loading-message {
+  display: none;
+}
+
 .car-marker {
   cursor: pointer;
   transition: transform 0.1s ease-out;
 }
 
 .car-marker text {
-  font-family: 'Titillium Web', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  font-weight: 400;
+  font-family: var(--font-sans);
+  font-weight: var(--fw-normal);
 }
 
 .car-marker.stopped {
@@ -210,7 +261,6 @@
   filter: drop-shadow(0 0 4px #0066ff);
 }
 
-/* Stopped-on-track overlay: sits on top of marker, pulses red */
 .stopped-overlay {
   fill: #ff0000;
   animation: stopped-glow 1s ease-in-out infinite;
@@ -229,42 +279,6 @@
   }
 }
 
-/* Position-data warning — GPS/telemetry health. Yellow badge matches the SC/VSC
- * track-status style; red when both position AND telemetry feeds are down. */
-.pos-warning {
-    position: absolute;
-    bottom: 10px;
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    max-width: 92%;
-    padding: 6px 12px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.2;
-    text-align: left;
-    z-index: 20;
-    pointer-events: none;
-    background: rgba(255, 215, 0, 0.15);
-    color: var(--yellow, #ffd700);
-    border: 1px solid var(--yellow, #ffd700);
-}
-.pos-warning[hidden] { display: none; }
-.pos-warning.red {
-    background: rgba(225, 6, 0, 0.18);
-    color: var(--c-red, #ff5555);
-    border-color: var(--c-red, #ff5555);
-}
-.pos-warning-icon { width: 20px; height: 20px; flex-shrink: 0; }
-.pos-warning-tri { fill: currentColor; }
-.pos-warning-excl { fill: #12121a; }
-
-/* Alerts box — one place that stacks every active track alert (position, rain,
- * …) bottom-centre. Each module injects/toggles its own badge inside; hidden
- * ones collapse so only active alerts take space. */
 .track-alerts {
     position: absolute;
     bottom: 10px;
@@ -278,8 +292,6 @@
     z-index: 20;
     pointer-events: none;
 }
-/* Badges flow inside the box, so they drop their own absolute placement. */
-.track-alerts > .pos-warning,
 .track-alerts > .rain-alert {
     position: static;
     left: auto;
@@ -288,3 +300,151 @@
     max-width: 100%;
     z-index: auto;
 }
+
+:root {
+  --track-line-px: 3.5px;
+  --track-outline-px: 3.875px;
+  --mini-edge-px: 3px;
+  --track-width-units: 15;
+  --mini-marker-radius-px: 15.625px;
+  --marker-thick-mult: 2;
+  --sf-cols: 5;
+  --sf-rows: 3;
+  --sf-dark: var(--track-outline, #222);
+  --sf-light: #DDD;
+  --marker-colour: #DDD;
+  --track-width: 6.0px;
+  --line-thickness: 1.0px;
+  --track-width-pct: 0.377%;
+  --line-thickness-pct: 0.063%;
+  --label-distance-scale: 1.6;
+  --label-font-size: calc(var(--track-width) * 1.4);
+
+  --track-bg: var(--bg-primary);
+  --track-text: var(--text-primary);
+  --track-text-dim: var(--text-secondary);
+  --track-border: var(--border);
+  --track-sf-accent: var(--accent);
+
+  --track-surface: #ddd;
+  --track-outline: #222;
+  --track-centerline: #444;
+  --pit-surface: #bbb;
+
+  --track-corner-marker: var(--c-blue);
+  --track-marshal-light: var(--c-yellow);
+  --track-marshal-light-text: var(--c-red);
+  --track-marshal-post: var(--c-orange);
+  --track-sm-normal: var(--c-red);
+  --track-sm-low: var(--c-blue);
+  --track-overtake-detect: var(--c-green);
+  --track-overtake-activate: var(--c-purple);
+  --track-grid-start: var(--green);
+  --track-speed-trap: var(--c-plain);
+  --track-sector-marker: var(--c-dim);
+}
+
+.straight-mode-normal,
+.straight-mode-low,
+.marshall-light,
+.marshall-light-text,
+.marshall-post,
+.marshall-post-text,
+.track-marker{
+  display: none;
+}
+.track-marker.start-finish,
+.track-marker.track-sector,
+.track-marker.speed-trap{
+  display: inline;
+}
+
+.track-centerline { fill: none; stroke: #222; stroke-width: var(--tm-track-w, calc(var(--track-width-pct))); stroke-linecap: butt; stroke-linejoin: round; }
+.track-outline { fill: none; stroke: #DDD; stroke-width: var(--tm-edge-w, var(--tm-outline-w, calc(var(--track-width-pct) + 2 * var(--line-thickness-pct)))); stroke-linecap: butt; stroke-linejoin: round; }
+
+path.track { fill: none; stroke: var(--track-outline, #222); stroke-width: var(--tm-track-w, calc(var(--track-width-pct))); stroke-linecap: butt; stroke-linejoin: round; }
+.marshall-sector { fill: none; stroke: none; stroke-width: var(--tm-sector-w, var(--tm-track-w, calc(var(--track-width-pct)))); stroke-linecap: butt; stroke-linejoin: round; }
+.marshall-sector-outline { fill: none; stroke: none; stroke-width: var(--tm-sector-outline-w, var(--tm-outline-w, calc(var(--track-width-pct) + 2 * var(--line-thickness-pct)))); stroke-linecap: butt; stroke-linejoin: round; }
+
+.straight-mode-normal, .straight-mode-low { fill: none; stroke-width: calc(var(--track-width-pct)); stroke-linecap: butt; stroke-linejoin: round; }
+.straight-mode-normal { stroke: #c0392b; }
+.straight-mode-low { stroke: #2980b9; }
+
+.marshall-light {
+  fill: #f1c40f; stroke: #000; stroke-width: 0.5; stroke-linejoin: miter;
+  x: calc((var(--track-width) + 2 * var(--line-thickness)) / -2);
+  y: calc((var(--track-width) + 2 * var(--line-thickness)) / -2);
+  width: calc(var(--track-width) + 2 * var(--line-thickness));
+  height: calc(var(--track-width) + 2 * var(--line-thickness));
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.marshall-light-text,
+.marshall-post-text,
+.corner-label-text {
+  stroke: var(--track-outline);
+}
+.marshall-light-text {
+  fill: red; text-anchor: middle; dominant-baseline: central;
+  font-size: var(--label-font-size); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
+}
+
+.marshall-post {
+  fill: #e67e22; stroke: none; r: calc((var(--track-width) + 2 * var(--line-thickness)) * 0.6);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.marshall-post-text {
+  fill: #fff; text-anchor: middle; dominant-baseline: central;
+  font-size: var(--label-font-size); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * (var(--label-distance-scale) * 0.5) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
+}
+
+.corner-label {
+  display: none;
+  fill: none; stroke: #DDD; stroke-width: calc(var(--line-thickness) * 0.5); r: calc(var(--track-width) + 2 * var(--line-thickness));
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))));
+}
+.corner-label-text {
+  display: none;
+  fill: #DDD; text-anchor: middle; dominant-baseline: central;
+  font-size: var(--label-font-size); font-family: var(--font-mono);
+  transform:
+    translate(calc(var(--mx) + var(--dx) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))),
+              calc(var(--my) + var(--dy) * var(--label-distance-scale) * (var(--track-width) + 2 * var(--line-thickness))))
+    scale(1, -1);
+}
+
+.track-marker {
+  fill: #DDD;
+  stroke: none;
+  x: calc(var(--tm-marker-w, 8) * -0.5px);
+  y: calc(var(--line-thickness) * var(--marker-thick-mult) / -2);
+  width: calc(var(--tm-marker-w, 8) * 1px);
+  height: calc(var(--line-thickness) * var(--marker-thick-mult));
+}
+.track-marker.corner-marker { fill: #AAA; }
+.track-marker.straight-mode-marker-normal { fill: #AAA; }
+.track-marker.straight-mode-marker-low { fill: #AAA; }
+.track-marker.start-finish { fill: none; }
+.sf-checker rect { stroke: none; }
+.sf-cell-dark { fill: var(--sf-dark); }
+.sf-cell-light { fill: var(--sf-light); }
+.mini-map { --sf-dark: var(--bg-primary); --sf-light: var(--text-primary); --marker-colour: var(--text-primary); }
+.track-marker.grid-start { fill: #DDD; }
+.track-marker.speed-trap { fill: var(--marker-colour); }
+.track-marker.track-sector { fill: var(--marker-colour); }
+.track-marker.overtake-mode { fill: #AAA; }
+.track-marker.overtake-mode-activation { fill: #AAA; }
+.track-marker.overtake-mode-detection { fill: #AAA; }

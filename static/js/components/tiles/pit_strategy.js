@@ -1,26 +1,14 @@
-/**
- * Pit-strategy tabs — injected into the race-control tile's tab bar (reuses its
- * generic #rcTabs / .rc-pane switching). Two tabs:
- *   - Pit stops : every observed in-race pit stop + measured loss (race only).
- *                 Renders the `pitStopTimeLoss.stops` list (server-computed).
- *   - Strategy  : the pre-race pit-lane TRANSIT prediction (fetched from
- *                 /analysis/pit_loss_estimate) + the running observed loss
- *                 (green, and derived VSC 0.6× / SC 0.4×) from `pitStopTimeLoss`.
- * Presentation is intentionally minimal — iterate later. Server computes, we render.
- */
 (function () {
+    const messageBus = F1Unleashed.messageBus;
+    const escapeHtml = F1Unleashed.ui.escapeHtml;
     let stops = [];
     let observed = null;
     let transit = null;
 
-    function escapeHtml(s) {
-        return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        })[c]);
-    }
+    const plain = (row) => Object.fromEntries(
+        Object.entries(row).filter(([, v]) => v === null || typeof v !== 'object'));
     function s1(v) { return (typeof v === 'number') ? v.toFixed(1) : '—'; }
 
-    // Track-clock (hh:MM:ss) from an InPit UTC ISO string + the circuit GMT offset.
     let _gmtMs = 0;
     function parseGmt(str) {
         const m = String(str || '').match(/^(-?)(\d+):(\d+):(\d+)$/);
@@ -34,16 +22,11 @@
         const d = new Date(s);
         return isNaN(d.getTime()) ? '' : new Date(d.getTime() + _gmtMs).toUTCString().slice(17, 25);
     }
-    // SC/VSC take priority over green (server-computed over the whole pit transit).
     function statusCell(cls) {
         if (cls === 'sc') return '<span class="pit-badge pit-sc">SC</span>';
         if (cls === 'vsc') return '<span class="pit-badge pit-vsc">VSC</span>';
         return '<span class="pit-flag" title="Green"></span>';
     }
-    // Traffic on rejoin, from the interval to the car ahead: <3s TRAFFIC (red), 3–5s TRAFFIC
-    // (yellow), >5s nothing. Only flag when the car ahead has done FEWER stops (it's yet to pit —
-    // real traffic); if it's on the same/more stops it's just settled order. A non-numeric interval
-    // (null = lapped) can't be compared → no flag. (UNDERCUT/OVERCUT are yet to be defined.)
     function trafficCell(s) {
         if (typeof s.aheadStops !== 'number' || s.aheadStops >= s.stopNumber) return '';
         const iv = s.intAfter_s;
@@ -52,13 +35,12 @@
         if (iv <= 5) return '<span class="pit-traffic tr-yellow">TRAFFIC</span>';
         return '';
     }
-    // Tyre fitted at the stop — compound icon only (always a fresh set).
     function tyreImg(compound) {
         if (!compound) return '';
         const c = String(compound).toLowerCase();
+        if (!/^[a-z_]+$/.test(c)) return '';
         return `<img class="pit-tyre" src="/static/images/tyres/${c}-new.svg" alt="${escapeHtml(compound)}">`;
     }
-    // Stop-time colour: fastest overall = purple; else <3 green, <4 yellow, <6 orange, else red.
     function stopClass(v, fastest) {
         if (typeof v !== 'number') return '';
         if (v === fastest) return 'st-purple';
@@ -68,10 +50,9 @@
         return 'st-red';
     }
 
-    // ── inject the two tabs + panes into the race-control tile ──────────────
     function injectTabs() {
-        const t = (window.SESSION_CONFIG || {}).sessionType || '';
-        if (t !== 'race' && t !== 'sprint') return false;   // Pit stops/Strategy: race-style only (card)
+        const t = (F1Unleashed.config || {}).sessionType || '';
+        if (t !== 'race' && t !== 'sprint') return false;
         const tabs = document.getElementById('rcTabs');
         if (!tabs || document.getElementById('pitPaneStops')) return false;
         const content = tabs.closest('.tile') &&
@@ -94,13 +75,9 @@
         };
         tabs.appendChild(mkBtn('pitstops', 'Pit stops'));
         content.appendChild(mkPane('pitstops', 'pitPaneStops'));
-        // Strategy tab not shipped yet (v2.0.0) — omitted until it's finished.
         return true;
     }
 
-    // ── rendering ───────────────────────────────────────────────────────────
-    // Pit stops tab: the predicted pit-lane transit (moved here) + per-stop observed
-    // pit-lane duration, stationary time, and total time lost.
     function renderStops() {
         const el = document.getElementById('pitPaneStops');
         if (!el) return;
@@ -121,7 +98,6 @@
         }
         const fastest = Math.min.apply(null,
             stops.map((s) => typeof s.stationary_s === 'number' ? s.stationary_s : Infinity));
-        // Most recent first — by the InPit event timestamp.
         const sorted = stops.slice().sort((a, b) =>
             (Date.parse(b.t_pit_utc) || 0) - (Date.parse(a.t_pit_utc) || 0));
         const head = `<div class="pit-row pit-head">` +
@@ -131,15 +107,16 @@
             `<span class="pit-status"></span><span class="pit-num">Stop</span>` +
             `<span class="pit-num">Time lost</span><span class="pit-pos">Pos</span>` +
             `<span class="pit-traffic-h">Traffic</span></div>`;
-        const pos = (b, a) => `P${b ?? '?'} → P${a ?? '?'}`;
+        const pos = (b, a) => `P${escapeHtml(b ?? '?')} → P${escapeHtml(a ?? '?')}`;
         const rows = sorted.map((s) => {
-            const colour = (s.color || '').replace(/^#/, '');
+            const hex = String(s.color || '').replace(/^#/, '');
+            const colour = /^[0-9a-f]{3,8}$/i.test(hex) ? hex : '888';
             return `<div class="pit-row">` +
                 `<span class="pit-time">${toClock(s.t_pit_utc)}</span>` +
-                `<span class="pit-lap">L${s.lap ?? '—'}</span>` +
-                `<span class="pit-drv"><span class="pit-dot" style="--team-colour:#${escapeHtml(colour || '888')}"></span>${escapeHtml(s.tla)}</span>` +
+                `<span class="pit-lap">L${escapeHtml(s.lap ?? '—')}</span>` +
+                `<span class="pit-drv"><span class="pit-dot" style="--team-colour:#${colour}"></span>${escapeHtml(s.tla)}</span>` +
                 `<span class="pit-tyre-c">${tyreImg(s.compound)}</span>` +
-                `<span class="pit-c">${s.stopNumber ?? ''}</span>` +
+                `<span class="pit-c">${escapeHtml(s.stopNumber ?? '')}</span>` +
                 `<span class="pit-status">${statusCell(s.cls)}</span>` +
                 `<span class="pit-num ${stopClass(s.stationary_s, fastest)}" title="stationary time">${s1(s.stationary_s)}s</span>` +
                 `<span class="pit-num" title="total time lost (gap before vs after)">${typeof s.timeLost_s === 'number' ? s.timeLost_s.toFixed(1) + 's' : ''}</span>` +
@@ -150,14 +127,11 @@
         el.innerHTML = html + head + rows;
     }
 
-    // Paint via the shared restore-aware scheduler so a seek folds into the single
-    // state:restore-done flush along with every other tile. (SOJffVd3)
     function renderAll() { messageBus.scheduleRender('pitStrategy', renderStops); }
 
-    // ── data ────────────────────────────────────────────────────────────────
     async function fetchTransit() {
-        const sessionId = (window.SESSION_CONFIG || {}).sessionId
-            || (window.SESSION_CONFIG || {}).sessionKey;
+        const sessionId = (F1Unleashed.config || {}).sessionId
+            || (F1Unleashed.config || {}).sessionKey;
         if (!sessionId) return;
         try {
             const resp = await fetch(
@@ -165,13 +139,19 @@
             if (!resp.ok) return;
             transit = await resp.json();
             renderStops();
-        } catch (e) { /* transit block just stays hidden */ }
+        } catch (e) {}
     }
 
     messageBus.on('pitStopTimeLoss', (data) => {
         if (!data || typeof data !== 'object') return;
-        stops = Array.isArray(data.stops) ? data.stops : [];
+        stops = Array.isArray(data.stops) ? data.stops.filter((s) => s && typeof s === 'object').map(plain) : [];
         observed = data.observed || null;
+        renderAll();
+    });
+
+    messageBus.on('pitLossEstimate', (data) => {
+        if (!data || typeof data.pit_lane_transit_s !== 'number') return;
+        transit = { pit_lane_transit_s: data.pit_lane_transit_s };
         renderAll();
     });
 

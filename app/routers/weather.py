@@ -1,116 +1,28 @@
 import logging
-from datetime import datetime, timedelta, timezone
+import re
+from datetime import datetime, timezone
 from typing import Optional
+from pathlib import Path
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, Response
-import httpx
 
+from app import settings
 from app.services.weather_radar import (
-    LAYERS, TRACK_LOCATIONS, composite_geometry, latest_cached_tile,
-    radar_capture, usage_status,
+    LAYERS, latest_cached_tile,
+    radar_capture,
 )
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-# In-memory cache: {(lat, lng, date_str): {"data": ..., "fetched_at": datetime}}
-_cache: dict = {}
-CACHE_TTL_HOURS = 6
+_DEFAULT_RADAR_LAYER = settings.get("weather.radar.defaultLayer", "precipitationIntensity")
 
-FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
-ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
-
-HOURLY_PARAMS = "temperature_2m,windspeed_10m,winddirection_10m,cloudcover,precipitation,weather_code,is_day"
-
-
-@router.get("/weather")
-async def get_weather(
-    latitude: float = Query(...),
-    longitude: float = Query(...),
-    date: str = Query(..., description="Date in YYYY-MM-DD format"),
-):
-    """Fetch hourly weather data for a circuit on a given date."""
-    # Validate date format
-    try:
-        target_date = datetime.strptime(date, "%Y-%m-%d").date()
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid date format. Use YYYY-MM-DD.")
-
-    # Round coordinates for cache key
-    cache_key = (round(latitude, 2), round(longitude, 2), date)
-
-    # Check cache
-    if cache_key in _cache:
-        entry = _cache[cache_key]
-        if datetime.now() - entry["fetched_at"] < timedelta(hours=CACHE_TTL_HOURS):
-            return entry["data"]
-
-    # Determine which API to use
-    today = datetime.now().date()
-    days_ago = (today - target_date).days
-
-    if days_ago <= 5:
-        url = FORECAST_URL
-    else:
-        url = ARCHIVE_URL
-
-    params = {
-        "latitude": latitude,
-        "longitude": longitude,
-        "start_date": date,
-        "end_date": date,
-        "hourly": HOURLY_PARAMS,
-        "timezone": "UTC",
-    }
-
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.get(url, params=params)
-            response.raise_for_status()
-            raw = response.json()
-    except httpx.HTTPStatusError as e:
-        logger.error(f"Open-Meteo API error: {e.response.status_code} - {e.response.text}")
-        raise HTTPException(status_code=502, detail="Weather API returned an error")
-    except httpx.RequestError as e:
-        logger.error(f"Open-Meteo request failed: {e}")
-        raise HTTPException(status_code=502, detail="Failed to reach weather API")
-
-    hourly = raw.get("hourly", {})
-
-    result = {
-        "date": date,
-        "latitude": latitude,
-        "longitude": longitude,
-        "hourly": {
-            "time": hourly.get("time", []),
-            "temperature_2m": hourly.get("temperature_2m", []),
-            "windspeed_10m": hourly.get("windspeed_10m", []),
-            "winddirection_10m": hourly.get("winddirection_10m", []),
-            "cloudcover": hourly.get("cloudcover", []),
-            "precipitation": hourly.get("precipitation", []),
-            "weather_code": hourly.get("weather_code", []),
-            "is_day": hourly.get("is_day", []),
-        },
-    }
-
-    # Store in cache
-    # Evict expired entries before inserting so the cache doesn't grow unbounded (L4).
-    _now = datetime.now()
-    for _k in [k for k, v in _cache.items()
-               if _now - v["fetched_at"] >= timedelta(hours=CACHE_TTL_HOURS)]:
-        del _cache[_k]
-    _cache[cache_key] = {"data": result, "fetched_at": datetime.now()}
-
-    return result
-
-
-# ─────────────────────────── Weather radar ───────────────────────────
 
 @router.get("/weather/radar/latest")
 def radar_latest(
     session: str = Query(..., description="Session cache key, e.g. 2026_1287_Barcelona_11307_Race"),
-    layer: str = Query("precipitationIntensity",
+    layer: str = Query(_DEFAULT_RADAR_LAYER,
                         description="Radar layer; only precipitationIntensity"),
     t: Optional[int] = Query(
         None,
@@ -119,10 +31,7 @@ def radar_latest(
                     "if omitted, returns the latest cached tile.",
     ),
 ):
-    """Return the radar tile (PNG) for the session+layer. Tiles live in the
-    session's own cache dir (card). With `t`, picks the cached tile closest in
-    time to that moment (replay use); without `t`, the most recent cached tile
-    (live use). 204 if no tiles are cached yet."""
+    """Radar latest."""
     if layer not in LAYERS:
         raise HTTPException(status_code=400, detail=f"Unknown layer; use one of {LAYERS}")
     from app.services.livetiming_fetcher import livetiming_fetcher
@@ -137,63 +46,97 @@ def radar_latest(
         path = latest_cached_tile(session_dir, layer)
     if path is None:
         return Response(status_code=204)
+    from app.services.weather_radar import latest_snapshot_record
+    target_utc = (datetime.fromtimestamp(t / 1000.0, tz=timezone.utc)
+                  if t is not None else None)
+    newest = latest_snapshot_record(session_dir, target_utc)
+    if newest and newest.get("clear"):
+        try:
+            tile_ts = datetime.strptime(path.stem.split("_", 1)[0], "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=timezone.utc)
+        except ValueError:
+            tile_ts = None
+        clear_ts = _parse_iso_utc(newest.get("fetched_at"))
+        if tile_ts is None or (clear_ts is not None and clear_ts > tile_ts):
+            return Response(status_code=204)
     return FileResponse(
         path, media_type="image/png",
         headers={"Cache-Control": "no-store", "X-Tile-Id": path.stem},
     )
 
 
-# Cache the track pivot per session dir — parsed once from the circuit's SVG.
+def _parse_iso_utc(raw):
+    try:
+        return datetime.strptime(raw, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (ValueError, TypeError):
+        return None
+
+
+_SAFE_FRAME_FILENAME = re.compile(
+    r"^(?:forecast/)?(?:\d{8}T\d{6}Z|s\d+_v\d{8}T\d{6}Z)_[A-Za-z0-9]+\.png$")
+
+
+@router.get("/weather/radar/frame")
+def radar_frame(
+    session: str = Query(..., description="Session cache key, e.g. 2026_1287_Barcelona_11307_Race"),
+    file: str = Query(..., description="Frame filename from the weatherTiles miniRadar frames"),
+):
+    """Radar frame."""
+    if not _SAFE_FRAME_FILENAME.match(file):
+        raise HTTPException(status_code=400, detail="Invalid frame filename")
+    from app.services.livetiming_fetcher import livetiming_fetcher
+    session_dir = livetiming_fetcher.find_cached_session_path(session)
+    if session_dir is None:
+        return Response(status_code=204)
+    root = (Path(session_dir) / "weather").resolve()
+    path = (root / file).resolve()
+    if root not in path.parents or not path.is_file():
+        return Response(status_code=204)
+    return FileResponse(
+        path, media_type="image/png",
+        headers={"Cache-Control": "public, no-cache"},
+    )
+
+
 _pivot_cache: dict = {}
 
 
 def _resolve_track_geom(session_dir):
-    """The circuit's raw-coordinate rotation pivot (cx, cy) plus the rain clip
-    square, resolved via subscribe.json → circuit name → track SVG. Cached per
-    session; (None, None) if unresolved (the client then shows no contour overlay)."""
+    """Resolve track geom."""
     key = str(session_dir)
     if key in _pivot_cache:
         return _pivot_cache[key]
-    import json as _json
-    piv = None
-    clip = None
-    try:
-        sub = _json.loads((session_dir / "subscribe.json").read_text())
-        meeting = (sub.get("SessionInfo") or {}).get("Meeting") or {}
-        name = ((meeting.get("Circuit") or {}).get("ShortName")
-                or meeting.get("Location") or meeting.get("Name"))
-        if name:
-            from app.processing.track_geometry import find_svg_path
-            from app.services.weather_contours import (
-                track_pivot, track_raw_bbox, coverage_square)
-            svg = find_svg_path(name)
-            if svg:
-                piv = track_pivot(svg)
-                bbox = track_raw_bbox(svg)
-                if bbox:
-                    clip = coverage_square(bbox)
-    except (OSError, ValueError, KeyError):
-        piv = None
-        clip = None
-    _pivot_cache[key] = (piv, clip)
+    from app.services.weather_contours import resolve_rain_geom
+    _pivot_cache[key] = resolve_rain_geom(session_dir)
     return _pivot_cache[key]
+
+
+def _fall_rotation(session_dir):
+    from app.services.weather_contours import resolve_fall_rotation
+    return resolve_fall_rotation(session_dir)
+
+
+def _display_side(session_dir):
+    from app.services.weather_contours import resolve_display_side
+    return resolve_display_side(session_dir)
+
+
+def _north_heading(session_dir):
+    from app.services.weather_contours import resolve_north_heading
+    return resolve_north_heading(session_dir)
 
 
 @router.get("/weather/radar/contours")
 def radar_contours(
     session: str = Query(..., description="Session cache key, e.g. 2026_1289_Silverstone_11326_Race"),
-    layer: str = Query("precipitationIntensity", description="Radar layer"),
+    layer: str = Query(_DEFAULT_RADAR_LAYER, description="Radar layer"),
     t: Optional[int] = Query(
         None,
         description="If set, the contour set closest at/before this UTC ms "
                     "(replay); if omitted, the latest cached set.",
     ),
 ):
-    """Per-snapshot precipitation contours + rain alert for the session+layer,
-    selected causally by the playback clock (mirrors /weather/radar/latest).
-    Returns `{svg, alert}` where `svg` is a `<g>` body (defs + paths) already in
-    the TRACK's coordinate system — the client injects it into #track-root, so
-    the single track transform drives both track and rain. 204 when none cached."""
+    """Radar contours."""
     if layer not in LAYERS:
         raise HTTPException(status_code=400, detail=f"Unknown layer; use one of {LAYERS}")
     import json as _json
@@ -214,10 +157,108 @@ def radar_contours(
         payload = _json.loads(path.read_text())
     except (OSError, ValueError):
         return Response(status_code=204)
-    pivot, clip = _resolve_track_geom(session_dir)
-    svg = contours_to_track_svg(payload, pivot, clip) if pivot else ""
+    pivot, clip, raw_units_per_meter = _resolve_track_geom(session_dir)
+    svg = (contours_to_track_svg(payload, pivot, raw_units_per_meter, clip,
+                                 north_heading_deg=_north_heading(session_dir),
+                                 display_side=_display_side(session_dir),
+                                 fall_rotation_deg=_fall_rotation(session_dir))
+           if pivot and raw_units_per_meter else "")
     return JSONResponse(
         {"svg": svg, "alert": payload.get("alert")},
+        headers={"Cache-Control": "no-store", "X-Tile-Id": path.stem},
+    )
+
+
+_SAFE_TILE_FILENAME = re.compile(r"^\d{8}T\d{6}Z_[A-Za-z0-9]+\.svg$")
+
+
+@router.get("/weather/radar/tile")
+def radar_tile(
+    session: str = Query(..., description="Session cache key, e.g. 2026_1287_Barcelona_11307_Race"),
+    file: str = Query(..., description="Tile filename carried by the weatherTiles bus message"),
+):
+    """Radar tile."""
+    if not _SAFE_TILE_FILENAME.match(file):
+        raise HTTPException(status_code=400, detail="Invalid tile filename")
+    from app.services.livetiming_fetcher import livetiming_fetcher
+    session_dir = livetiming_fetcher.find_cached_session_path(session)
+    if session_dir is None:
+        return Response(status_code=204)
+    path = Path(session_dir) / "weather" / file
+    if not path.exists():
+        return Response(status_code=204)
+    return FileResponse(
+        path, media_type="image/svg+xml",
+        headers={"Cache-Control": "public, no-cache"},
+    )
+
+
+@router.get("/weather/radar/contours/preview")
+def radar_contours_preview(
+    session: str = Query(..., description="Session cache key, e.g. 2026_12_Zandvoort_Race"),
+    band: str = Query(..., description="Single band name to render, e.g. trace/mist/light/"
+                                        "moderate/heavy/very-heavy"),
+    layer: str = Query(_DEFAULT_RADAR_LAYER, description="Radar layer"),
+    t: Optional[int] = Query(None, description="Same semantics as /weather/radar/contours"),
+    tile: Optional[float] = Query(None, description="Override BAND_STYLE[band]['tile']"),
+    drop_w: Optional[float] = Query(None, description="Override BAND_STYLE[band]['drop_w']"),
+    drop_h: Optional[float] = Query(None, description="Override BAND_STYLE[band]['drop_h']"),
+    stroke: Optional[float] = Query(None, description="Override BAND_STYLE[band]['stroke']"),
+    density: Optional[int] = Query(None, description="Override BAND_STYLE[band]['density']"),
+    fall_ms: Optional[int] = Query(None, description="Override BAND_STYLE[band]['fall_ms']"),
+):
+    """Radar contours preview."""
+    if layer not in LAYERS:
+        raise HTTPException(status_code=400, detail=f"Unknown layer; use one of {LAYERS}")
+    import json as _json
+    from app.services.livetiming_fetcher import livetiming_fetcher
+    from app.services.weather_radar import cached_contours_at, latest_contours
+    from app.services import weather_contours as wc
+
+    if band not in wc.BAND_STYLE:
+        raise HTTPException(status_code=400,
+                             detail=f"Unknown band; use one of {tuple(wc.BAND_STYLE)}")
+
+    session_dir = livetiming_fetcher.find_cached_session_path(session)
+    if session_dir is None:
+        return Response(status_code=204)
+    if t is not None:
+        target = datetime.fromtimestamp(t / 1000.0, tz=timezone.utc)
+        path = cached_contours_at(session_dir, layer, target)
+    else:
+        path = latest_contours(session_dir, layer)
+    if path is None:
+        return Response(status_code=204)
+    try:
+        payload = _json.loads(path.read_text())
+    except (OSError, ValueError):
+        return Response(status_code=204)
+
+    pivot, clip, raw_units_per_meter = _resolve_track_geom(session_dir)
+    if not pivot or not raw_units_per_meter:
+        return Response(status_code=204)
+
+    single_band_payload = dict(payload)
+    single_band_payload["bands"] = [b for b in payload.get("bands", []) if b.get("name") == band]
+
+    original_style = wc.BAND_STYLE[band]
+    overridden_style = dict(original_style)
+    for key, val in (("tile", tile), ("drop_w", drop_w), ("drop_h", drop_h),
+                      ("stroke", stroke), ("density", density), ("fall_ms", fall_ms)):
+        if val is not None:
+            overridden_style[key] = val
+    wc.BAND_STYLE[band] = overridden_style
+    try:
+        svg = wc.contours_to_track_svg(single_band_payload, pivot, raw_units_per_meter, clip,
+                                       north_heading_deg=_north_heading(session_dir),
+                                       display_side=_display_side(session_dir),
+                                       fall_rotation_deg=_fall_rotation(session_dir))
+    finally:
+        wc.BAND_STYLE[band] = original_style
+
+    return JSONResponse(
+        {"svg": svg, "band": band, "params_used": overridden_style,
+         "alert": payload.get("alert")},
         headers={"Cache-Control": "no-store", "X-Tile-Id": path.stem},
     )
 
@@ -226,9 +267,7 @@ def radar_contours(
 def weather_forecast(
     session: str = Query(..., description="Session cache key, e.g. 2026_1287_Barcelona_11307_Race"),
 ):
-    """Captured 15-min forecast snapshots for the session (card 118). Each snapshot:
-    {captured, time[], weather_code[], precipitation_probability[]}; the client
-    indexes them by the playback clock. 204 if nothing was captured."""
+    """Weather forecast."""
     import json as _json
     from app.services.livetiming_fetcher import livetiming_fetcher
     from app.services.weather_forecast import FORECAST_FILE
@@ -253,41 +292,12 @@ def weather_forecast(
 
 @router.get("/weather/radar/status")
 def radar_status():
-    """Diagnostic: is radar capture running, and for which session dir?"""
+    """Radar status."""
     return {
         "active": radar_capture.active,
         "session_dir": radar_capture.active_key,
     }
 
 
-@router.get("/weather/radar/usage")
-def radar_usage():
-    """Rainbow.ai monthly call usage + remaining budget. Lets a client check
-    before a session whether the radar can run (Rainbow has no usage endpoint
-    of its own, so this is our local counter)."""
-    return usage_status()
 
 
-@router.get("/weather/radar/extent")
-def radar_extent(event_name: str = Query(...)):
-    """Geographic context for a circuit's radar overlay so the frontend can
-    size AND position it over the track. The overlay is a centred 2x2 zoom-14
-    composite; we return its square physical extent (metres) and the circuit's
-    fractional position within it so the frontend can offset the tile to land
-    the rain on the track centre. The tile is north-up; the frontend rotates
-    it to match the track's own (baked-in) `data-rotation`."""
-    loc = TRACK_LOCATIONS.get(event_name)
-    if not loc:
-        raise HTTPException(status_code=404, detail=f"Unknown circuit: {event_name!r}")
-    lat, lng = loc
-    geo = composite_geometry(lat, lng)
-    return {
-        "lat": lat,
-        "lng": lng,
-        "tile_zoom": geo["zoom"],
-        "composite_tiles": geo["tiles"],
-        "tile_width_m": geo["width_m"],
-        "tile_height_m": geo["height_m"],
-        "circuit_frac_x": geo["circuit_frac_x"],
-        "circuit_frac_y": geo["circuit_frac_y"],
-    }

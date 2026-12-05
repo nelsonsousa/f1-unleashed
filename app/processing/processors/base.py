@@ -1,9 +1,4 @@
-"""
-Base processor interface.
-
-Each processor subscribes to specific raw F1 topics on the SessionMessageBus,
-maintains its own state, and emits display-ready messages back to the bus.
-"""
+"""Base."""
 
 from abc import ABC, abstractmethod
 
@@ -11,7 +6,7 @@ from app.processing.message_bus import SessionMessageBus
 
 
 class Processor(ABC):
-    """Base class for all timing data processors."""
+    """Processor."""
 
     def __init__(self, bus: SessionMessageBus, session_type: str):
         self._bus = bus
@@ -20,7 +15,7 @@ class Processor(ABC):
 
     @property
     def skip_animations(self) -> bool:
-        """When True, suppress transient visual state (e.g. highlights)."""
+        """Skip animations."""
         return self._skip_animations
 
     @skip_animations.setter
@@ -29,8 +24,20 @@ class Processor(ABC):
 
     @abstractmethod
     def subscribe(self) -> None:
-        """Subscribe to raw topics on the message bus.
+        """Subscribe."""
 
-        Called once during initialization. Subclasses should call
-        self._bus.on('TopicName', self._handle_topic) here.
-        """
+    @property
+    def pending_work(self) -> bool:
+        return False
+
+    async def wait_pending(self) -> None:
+        return None
+
+    def close(self) -> None:
+        return None
+
+    def on_session_end(self, last_ts) -> None:
+        return None
+
+    def session_meta(self) -> dict:
+        return {}

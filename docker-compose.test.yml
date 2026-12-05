@@ -4,17 +4,11 @@
 #
 #   docker compose -f docker-compose.test.yml run --rm pytest
 #   docker compose -f docker-compose.test.yml run --rm node-tests
-#   docker compose -f docker-compose.test.yml --profile e2e up --build \
-#       --abort-on-container-exit --exit-code-from e2e-smoke
 #
-# Two profile tiers:
-#   - default (no profile): pytest + node-tests. Fast, no network dependency
-#     on a second repo. This is "run the unit-test battery" from the card.
-#   - `e2e`: brings up the sim (repos/sim, built from source) and runs ONE
-#     smoke test proving the app's real SignalR client connects to it and
-#     receives real messages. This is "test end-to-end against the live
-#     replica" from the card — see docker/README.md for what's deliberately
-#     NOT covered yet (a full e2e suite, browser testing, multi-OS matrix).
+# Both legacy services also write their full output to ./test-output/ on the
+# host (pytest-output.txt, node-output.txt). Create it first (mkdir -p
+# test-output) so it is owned by you, not root, and run as yourself:
+#   TEST_UID=$(id -u) TEST_GID=$(id -g) docker compose ... run --rm pytest
 
 services:
   pytest:
@@ -22,65 +16,39 @@ services:
       context: .
       dockerfile: docker/pytest.Dockerfile
     container_name: f1unleashed-test-pytest
-    command: ["pytest", "--cov=app", "--cov-report=term"]
+    user: "${TEST_UID:-1000}:${TEST_GID:-1000}"
+    environment:
+      COVERAGE_FILE: /tmp/.coverage
+    tmpfs:
+      - /tmp:mode=1777,size=${F1UNLEASHED_TMPFS_SIZE:-2g}
+    volumes:
+      - ./test-output:/out
+    command: ["bash", "-c", "set -o pipefail; pytest --cov=app --cov-report=term 2>&1 | tee /out/pytest-output.txt"]
 
   node-tests:
     build:
       context: .
       dockerfile: docker/node-tests.Dockerfile
     container_name: f1unleashed-test-node
-
-  # The SignalR-compatible live-timing simulator (sibling repo, repos/sim).
-  # Built from source via a relative context -- this project and the sim are
-  # deliberately developed as sibling repos (see repos/sim/README.md), so
-  # this is the same relationship the human already works with locally, not
-  # a new coupling introduced here. Not portable to a CI runner that only
-  # checks out this one repo -- that is a real, named limitation, not an
-  # oversight (see docker/README.md).
-  sim:
-    build:
-      context: ../sim
-      dockerfile_inline: |
-        FROM python:3.13-slim
-        WORKDIR /sim
-        COPY requirements.txt ./
-        RUN pip install --no-cache-dir --upgrade pip \
-            && pip install --no-cache-dir -r requirements.txt
-        COPY . .
-        RUN useradd --create-home --uid 1000 simrunner \
-            && chown -R simrunner:simrunner /sim
-        USER simrunner
-        EXPOSE 8080
-        CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8080"]
-    container_name: f1unleashed-test-sim
-    profiles: ["e2e"]
-    environment:
-      SIM_CDN_DATA_ROOT: /fixtures
-      SIM_PORT: "8080"
+    user: "${TEST_UID:-1000}:${TEST_GID:-1000}"
     volumes:
-      - ./docker/e2e-fixtures:/fixtures:ro
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/status', timeout=2)"]
-      interval: 2s
-      timeout: 2s
-      retries: 20
-      start_period: 5s
+      - ./test-output:/out
+    command: ["sh", "-c", "set -o pipefail; node --test tests/*.mjs 2>&1 | tee /out/node-output.txt"]
 
-  # Runs docker/e2e/test_sim_connectivity_smoke.py against the `sim` service
-  # above, using the app's own F1SignalRClient. Reuses the pytest image
-  # unmodified -- it already has every runtime dep that class needs
-  # (signalrcore, websockets, requests), and reusing it keeps this from
-  # silently drifting from what the unit/integration image actually ships.
-  e2e-smoke:
+  batch:
     build:
       context: .
-      dockerfile: docker/pytest.Dockerfile
-    container_name: f1unleashed-test-e2e-smoke
-    profiles: ["e2e"]
-    depends_on:
-      sim:
-        condition: service_healthy
-    environment:
-      SIM_BASE_URL: "http://sim:8080"
-      F1_DATA_HOME: /tmp/f1unleashed-e2e-data
-    command: ["pytest", "-q", "docker/e2e/test_sim_connectivity_smoke.py"]
+      dockerfile: docker/batch.Dockerfile
+    image: f1unleashed-batch
+    container_name: f1unleashed-test-batch
+    profiles: ["batch"]
+    network_mode: none
+    cpus: 4
+    mem_limit: 6g
+    user: "${BATCH_UID:-1000}:${BATCH_GID:-1000}"
+    tmpfs:
+      - /tmp:mode=1777,size=${F1UNLEASHED_TMPFS_SIZE:-2g}
+    volumes:
+      - ${BATCH_GIT_DIR:-./.git}:/repo.git:ro
+      - ${BATCH_OUT:-./batch-out}:/out
+    command: ["--commit", "${BATCH_COMMIT:-}"]

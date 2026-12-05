@@ -1,38 +1,13 @@
-/**
- * Unified Standings Tile
- *
- * One component for practice, qualifying, and race. Renders columns per
- * the spec from the user; session_type drives which columns are shown.
- *
- * Row order comes from the `standings` topic (ordering only); all row data
- * is joined client-side from per-driver topics into state.driverData /
- * state.timing (the "adapter" — server computes, client renders).
- *
- * Subscriptions:
- *   driverList                  — TLA + team colour
- *   standings                   — row order [{num, position}]
- *   qualifyingSegment           — current segment + eliminated[] (quali)
- *   raceLaps                    — current race lap (P1 cell)
- *   driverGap:NN / driverInt:NN — gap (+ knockout cutoff) / interval
- *   driverLaps:NN               — currentLap, laps map, lastLap, bestLap
- *   driverSectors:NN            — live S1/S2/S3 values + fastest flags
- *   driverMiniSectors:NN        — mini-sector segment colours (+ layout)
- *   currentTyre:NN / tyreHistory:NN — tyre stints
- *   driverStatus:NN             — DSQ/ELIMINATED/RET/STOP/OUT/PIT/FINISHED/TRACK
- *   driverLapClassification:NN  — PUSH / SLOW / OUT / PIT / STOP / "" (race)
- *   driverPenalties:NN          — penalty/flag indicators (race + sprint)
- *   lapPrediction:NN            — improving-PUSH delta + places gained (quali)
- *   fastestLap                  — session overall-fastest holder (purple)
- */
+
 
 (function () {
-    const SESSION_TYPE = (window.SESSION_CONFIG && SESSION_CONFIG.sessionType) || 'practice';
+    const messageBus = F1Unleashed.messageBus;
+    const SESSION_TYPE = (F1Unleashed.config && F1Unleashed.config.sessionType) || 'practice';
+    let segmentLayout = null;
     const IS_RACE = SESSION_TYPE === 'race';
     const IS_QUALI = SESSION_TYPE === 'qualifying';
     const IS_PRACTICE = !IS_RACE && !IS_QUALI;
 
-    // Server segment hex → the shared colour scale (.seg-bar.c-* paints it as bg).
-    // The mini "white" is the suppressed state (slow/out/pre-race) → dimmed grey.
     const SEGMENT_COLOR_CLASS = {
         '#ffd700': 'c-yellow',
         '#00ff00': 'c-green',
@@ -41,34 +16,26 @@
     };
 
     const state = {
-        drivers: {},          // num → {tla, color, team}
-        standingsOrder: [],   // [num, num, ...] from the `standings` topic
-        driverData: {},       // num → assembled {gap, gapIsRed, interval, bestLap, …}
-        timing: {},           // num → assembled current lap {lap, lapTime, bestLapTime, sectors[]}
-        prevLap: {},          // num → snapshot of last completed lap (lapTime + sectors)
-        sectorsCleared: {},   // num → bool: one-shot latch for the position-gain drop
-        tyres: {},            // num → assembled tyre stints array (render)
-        currentTyre: {},      // num → {compound, isNew, age}
-        tyreHistory: {},      // num → [{compound, totalLaps, isNew}] past stints
-        lapTimes: {},         // num → {lap → time_str} from driverLaps.laps
-        status: {},           // num → DSQ/ELIMINATED/RET/STOP/OUT/PIT/FINISHED/TRACK
-        lapCls: {},           // num → {lap, status} (latest classification type)
-        prediction: {},       // num → lapPrediction {lap, projectedMs, improving, predictedPos, posColour}
-        currentLap: 0,        // race-only (from raceLaps)
+        drivers: {},
+        standingsOrder: [],
+        driverData: {},
+        timing: {},
+        prevLap: {},
+        sectorsCleared: {},
+        tyres: {},
+        currentTyre: {},
+        tyreHistory: {},
+        lapTimes: {},
+        status: {},
+        lapCls: {},
+        prediction: {},
+        currentLap: 0,
         qualifyingSegment: null,
         eliminated: new Set(),
     };
 
-    // ─── Helpers ───
-
-    // Driver "finished" (chequered marker) is now authoritative from the
-    // server (display:standings `finished`), computed in standings_processor
-    // and seek-safe via state:restore. The old client-side derivation
-    // (state.finishedDrivers / _prevChequeredCount / markDriverFinishedIfPassive)
-    // is superseded and left dead pending cleanup — see issue #26.
     function isFinished(num) {
-        // Server-authoritative: driver_status emits CHECKERED once a driver
-        // starts a new lap under the chequered flag (race S/F crossing / P-Q first-car).
+
         return state.status[num] === 'CHECKERED';
     }
 
@@ -81,7 +48,7 @@
         if (!state.drivers[num]) {
             state.drivers[num] = {
                 tla: num,
-                color: TEAM_COLORS[num] || DEFAULT_CAR_COLOR,
+                color: F1Unleashed.colors.team[num] || F1Unleashed.colors.defaultCar,
                 team: '',
             };
         }
@@ -89,9 +56,7 @@
     }
 
     function tyreLaps(stint, currentLap) {
-        // Stint records both startLaps (laps already on the tyre at session
-        // start) and totalLaps (cumulative laps now). Use TotalLaps directly
-        // when available; otherwise derive from currentLap - stint.lap.
+
         if (stint.totalLaps != null && stint.startLaps != null) {
             return Math.max(0, stint.totalLaps - stint.startLaps);
         }
@@ -102,15 +67,16 @@
         return 0;
     }
 
-    // ─── Subscriptions ───
+    let driverPenalties = {};
 
-    // ── FIA Stewards stack (race + sprint) ────────────────────────────
-    // Single global stack: each entry references the driver(s) it
-    // applies to. Re-rendered on every update; blue-flag entries are
-    // expiry-checked at render time against the current session clock.
-    // Per-driver penalty/flag indicators (race + sprint). driver_status owns
-    // DSQ now (its own state), so it's no longer a penalty kind here.
-    let driverPenalties = {};   // num → [ {kind, label, color, reason, tooltip, tsMs, untilMs} ]
+    let driverModes = {};
+
+    messageBus.on('driverMode:', (topic, data) => {
+        const num = topic.split(':')[1];
+        if (!num) return;
+        driverModes[num] = data && typeof data === 'object' ? data : null;
+        render();
+    });
 
     messageBus.on('driverPenalties:', (topic, data) => {
         const num = topic.split(':')[1];
@@ -119,7 +85,6 @@
         render();
     });
 
-    // Pole-less waving-flag SVG — 16 × 16, same shape as scrubber flags.
     const _WAVING_FLAG_PATH = 'M1 3 Q4 1 8 3 T15 3 V13 Q12 15 8 13 T1 13 Z';
     function flagSvg(fill, extra) {
         return `<svg width="16" height="16" viewBox="0 0 16 16" `
@@ -130,10 +95,7 @@
              + `</svg>`;
     }
     const TRACK_LIMITS_FLAG_SVG =
-        // Diagonal half-black / half-white flag. Render order: white
-        // base (= dark outer stroke against light), then black
-        // triangular overlay (= WHITE 0.5 px stroke so the black part
-        // is visible against the dark UI background).
+
         `<svg width="16" height="16" viewBox="0 0 16 16" `
         + `stroke="rgba(0,0,0,0.7)" stroke-width="0.5">`
         + `<path d="${_WAVING_FLAG_PATH}" fill="#ffffff"/>`
@@ -143,8 +105,7 @@
     const BLUE_FLAG_SVG = flagSvg('#1d77ff');
 
     function _indicatorPriority(kind) {
-        // Per SME 2026-06-06: penalties (red) first, then yellow, then
-        // white, then track-limits flag, then blue flag.
+
         if (kind === 'blackFlag') return -1;
         if (kind === 'dt' || kind === 'sg') return 0;
         if (typeof kind === 'string' && /^\d+s$/.test(kind)) return 0;
@@ -161,7 +122,7 @@
             ? messageBus.getCurrentOffset() * 1000 : 0;
         const matches = [];
         for (const e of list) {
-            // Blue flags expire; the server stamps untilMs (session-clock).
+
             if (e.kind === 'blueFlag'
                     && e.untilMs != null && e.untilMs < nowMs) continue;
             matches.push(e);
@@ -175,18 +136,30 @@
         return matches;
     }
     function isDriverDSQ(num) {
-        // DSQ is now a driver_status state, not a penalty entry.
+
         return state.status[num] === 'DSQ';
     }
+    function renderModeBadges(num) {
+        const m = driverModes[num];
+        if (!m) return '';
+        let html = '';
+        const OT_BADGES = {
+            detected: ['pen-ot', 'Overtake mode detected'],
+            detected_low: ['pen-ot pen-ot-low', 'Overtake mode detected (low confidence)'],
+            active: ['pen-ot pen-ot-active', 'Overtake mode active'],
+            active_low: ['pen-ot pen-ot-low pen-ot-active', 'Overtake mode active (low confidence)'],
+        };
+        const ot = OT_BADGES[m.ot];
+        if (ot) html += `<span class="pen-badge pen-mode ${ot[0]}" data-tooltip="${ot[1]}">OT</span>`;
+        return html;
+    }
     function renderPenaltyStack(num) {
-        // (Retired/finished penalty-stack suppression removed — client renders
-        // whatever indicators the server sends; any suppression is a server
-        // decision, TBD. ybTVoVep)
         if (isDriverDSQ(num)) {
             return `<span class="pen-stack"><span class="pen-badge pen-dsq" data-tooltip="DISQUALIFIED">DSQ</span></span>`;
         }
         const inds = getDriverIndicators(num);
-        if (!inds.length) return '';
+        const modes = renderModeBadges(num);
+        if (!inds.length && !modes) return '';
         const parts = ['<span class="pen-stack">'];
         for (const i of inds) {
             const tip = (i.tooltip || '').replace(/"/g, '&quot;');
@@ -199,6 +172,7 @@
                 parts.push(`<span class="pen-badge ${colorCls}" data-tooltip="${tip}">${i.label || ''}</span>`);
             }
         }
+        parts.push(modes);
         parts.push('</span>');
         return parts.join('');
     }
@@ -214,14 +188,11 @@
         render();
     });
 
-    // Per-driver display fields (gap, bestLap, …) are now assembled from
-    // individual topics rather than one fat display:standings row.
     function ensureData(num) {
         if (!state.driverData[num]) state.driverData[num] = {};
         return state.driverData[num];
     }
 
-    // `standings` carries ordering only: [{num, position}], pre-sorted.
     messageBus.on('standings', (data) => {
         if (!data || !Array.isArray(data.drivers)) return;
         state.standingsOrder = data.drivers.map(e => String(e.num));
@@ -229,15 +200,11 @@
         render();
     });
 
-    // qualifyingSegment {segment, eliminated:[nums], isSprintQuali}.
     messageBus.on('qualifyingSegment', (data) => {
         if (!data) return;
         const newElim = new Set((data.eliminated || []).map(String));
-        // A new part starting clears best laps (server-driven). Clear gap + last
-        // lap too, so the prior part's values don't linger — but NOT for
-        // eliminated drivers, who keep their best + a frozen gap from the part
-        // they were knocked out in (handled elsewhere).
-        if (data.segment && data.segment !== state.qualifyingSegment) {
+
+        if (!messageBus.restoring && data.segment && data.segment !== state.qualifyingSegment) {
             for (const num of Object.keys(state.timing)) {
                 if (newElim.has(num)) continue;
                 const t = state.timing[num];
@@ -256,7 +223,6 @@
         render();
     });
 
-    // raceLaps {currentLap, totalLaps} — race lap counter (P1 "L{n}" cell).
     messageBus.on('raceLaps', (data) => {
         if (data && data.currentLap != null) {
             state.currentLap = data.currentLap;
@@ -264,8 +230,6 @@
         }
     });
 
-    // driverGap:{num} {gap, cutoff, trend}; cutoff=in knockout zone → red gap;
-    // trend (race) green=shrinking / yellow=growing vs previous value.
     messageBus.on('driverGap:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !data) return;
@@ -277,19 +241,16 @@
         render();
     });
 
-    // driverInt:{num} {interval, trend} — interval to car ahead (race).
     messageBus.on('driverInt:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num) return;
         const e = ensureData(num);
-        // Tolerate the legacy bare-string payload as well as {interval, trend}.
+
         if (typeof data === 'string') { e.interval = data || ''; e.intTrend = ''; }
         else { e.interval = (data && data.interval) || ''; e.intTrend = (data && data.trend) || ''; }
         render();
     });
 
-    // driverPaceColour:{num} {lap, colour} — race only. Last-lap pace band vs the
-    // leader's reference lap (purple/blue/green/yellow/orange/red, white=in/out).
     messageBus.on('driverPaceColour:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !data) return;
@@ -297,9 +258,6 @@
         render();
     });
 
-    // driverBestLapColour:{num} {lap, colour} — server-computed best-lap colour
-    // (atcmh1cL): purple=current fastest-overall holder, else Δ-to-fastest band;
-    // null clears it. (Replaces the removed client fastestLap purple/PB tracking.)
     messageBus.on('driverBestLapColour:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !data) return;
@@ -307,9 +265,6 @@
         render();
     });
 
-    // driverSectorColour:{num} [c0,c1,c2] — server-computed per-sector colour
-    // (atcmh1cL): vs best-overall in P/Q, vs the leader's same-lap in race; in/out
-    // white. Client just applies sector-{colour}.
     messageBus.on('driverSectorColour:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num) return;
@@ -317,9 +272,6 @@
         render();
     });
 
-    // driverBestSectors:{num} [v0,v1,v2] + driverBestSectorColour:{num} [c0,c1,c2] —
-    // each driver's fastest S1/S2/S3 + band colour vs the session-best sector
-    // (best_sector_processor). Shown when a sector column header is toggled to "best".
     messageBus.on('driverBestSectors:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num) return;
@@ -333,14 +285,6 @@
         render();
     });
 
-    // driverLaps:{num} {currentLap, laps:{n:{time,personalBest,overallBest}},
-    //                    lastLap:{lap,time,personalBest,overallBest}|null,
-    //                    bestLap:{lap,time}|null}
-    // Replaces driverTiming + driverLapTimes + driverLastLap. The current
-    // lap's SECTORS are merged in by the driverSectors/driverMiniSectors
-    // handlers (kept on state.timing[num].sectors); here we own the lap
-    // number, lap-time, best lap, the per-lap times map, and the
-    // completed-lap snapshot (taken at rollover from the live sectors).
     messageBus.on('driverLaps:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !data) return;
@@ -348,46 +292,36 @@
         const prevLapNum = t.lap;
 
         t.lap = data.currentLap;
-        // bestLap is per-qualifying-part now and resets to null at each new part
-        // (card 63) — clear on null so the prior part's best stops showing.
+
         t.bestLapTime = data.bestLap ? data.bestLap.time : null;
         if (data.lastLap) {
             t.lapTime = data.lastLap.time;
             t.personalFastest = data.lastLap.personalBest;
             t.overallFastest = data.lastLap.overallBest;
         } else {
-            // Server blanked the last lap (e.g. new quali part) — clear it so the
-            // cell blanks instead of holding the previous value. (hqb93XEw)
+
             t.lapTime = null;
             t.personalFastest = false;
             t.overallFastest = false;
         }
 
-        // Per-lap times map {lapNum → time_str} (lapCount + prediction ref).
-        // driverLaps is thin — accumulate from lastLap as laps arrive (a
-        // seek/restore replays the full driverLaps history, and state:reset
-        // wipes the map, so accumulation stays correct across seeks).
         if (data.lastLap && data.lastLap.lap != null && data.lastLap.time) {
             (state.lapTimes[num] || (state.lapTimes[num] = {}))[data.lastLap.lap] =
                 data.lastLap.time;
         }
 
-        // Best-lap display (purple/green decided at render via fastestLap).
         const e = ensureData(num);
         if (data.bestLap) {
             e.bestLap = data.bestLap.time;
             e.bestLapPersonal = true;
-            e.bestLapNum = data.bestLap.lap;   // for out/in suppression at render
+            e.bestLapNum = data.bestLap.lap;
         } else {
-            // Per-part reset (card 63): no best in the current part yet → clear.
+
             e.bestLap = null;
             e.bestLapNum = null;
             e.bestLapPersonal = false;
         }
 
-        // Completed-lap snapshot — capture the live sectors (still holding
-        // the just-finished lap's S1/S2/S3 at this instant) plus lastLap's
-        // time/flags. Used by the race-mode segment-bar merge (segmentBarsCell).
         if (data.lastLap && data.lastLap.lap != null) {
             state.prevLap[num] = {
                 lap: data.lastLap.lap,
@@ -398,27 +332,20 @@
             };
         }
 
-        // Rollover → new lap starting: re-arm the sector-clear overlay so
-        // the row keeps showing the previous lap until the new S1 lands.
         if (prevLapNum && data.currentLap && data.currentLap !== prevLapNum) {
             state.sectorsCleared[num] = false;
         }
         render();
     });
 
-    // driverSectors:{num} [{value, overallFastest, personalFastest}] ×3 —
-    // the live lap's sector times+flags. Merge into timing[num].sectors,
-    // preserving the segment colours set by driverMiniSectors.
     messageBus.on('driverSectors:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !Array.isArray(data)) return;
         const t = state.timing[num] || (state.timing[num] = {});
         if (!t.sectors) t.sectors = [{}, {}, {}];
         if (data[0] && data[0].value && !state.sectorsCleared[num]) {
-            state.sectorsCleared[num] = true;   // first new S1 → clear overlay
-            // Drop a spent observed position-gain once the driver reaches S1 of
-            // a lap AFTER the one that earned it — one-shot delete, so it can't
-            // reappear later (e.g. after a pit stop / new run). (Card V2auWGhu.)
+            state.sectorsCleared[num] = true;
+
             const pg = state.prediction[num];
             if (pg && pg.observed && pg.lap != null && (t.lap || 0) > pg.lap) {
                 delete state.prediction[num];
@@ -431,8 +358,6 @@
         render();
     });
 
-    // driverMiniSectors:{num} [seg[], seg[], seg[]] — segment colour arrays.
-    // Also derives the per-track mini-sector layout (replaces segmentLayout).
     messageBus.on('driverMiniSectors:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !Array.isArray(data)) return;
@@ -443,14 +368,11 @@
         }
         const layout = data.map(s => (Array.isArray(s) ? s.length : 0));
         if (layout.length === 3 && layout.some(n => n > 0)) {
-            window.SEGMENT_LAYOUT = layout;
+            segmentLayout = layout;
         }
         render();
     });
 
-    // currentTyre:{num} {compound, isNew, age} + tyreHistory:{num} [stints]
-    // → the tyre-stint array the render expects (current last). Each stint:
-    // {compound, new, totalLaps}. tyreLaps() derives lap counts.
     function rebuildTyres(num) {
         const hist = state.tyreHistory[num] || [];
         const cur = state.currentTyre[num];
@@ -480,16 +402,12 @@
         render();
     });
 
-    // driverStatus:{num} — DSQ/ELIMINATED/RET/STOP/OUT/PIT/FINISHED/TRACK.
-    // FINISHED (chequered) and DSQ are read directly by isFinished/isDriverDSQ.
     messageBus.on('driverStatus:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num) return;
         state.status[num] = data;
         if (data === 'ELIMINATED') state.eliminated.add(num);
-        // A spent observed position-gain is dropped when the driver STOPs or
-        // pits (their run is over) so it doesn't linger or reappear on the way
-        // back out. (Card V2auWGhu.)
+
         if (data === 'STOP' || data === 'PIT') {
             const pg = state.prediction[num];
             if (pg && pg.observed) delete state.prediction[num];
@@ -497,9 +415,6 @@
         render();
     });
 
-    // driverLapClassification:{num} {lap, trackPct, type}. type ∈
-    // PUSH / SLOW / OUT / PIT / STOP / "" (race). Gate the current-lap
-    // indicator so a retroactive finalize for an older lap can't regress it.
     messageBus.on('driverLapClassification:', (topic, data) => {
         const num = topic.split(':')[1];
         if (!num || !data) return;
@@ -517,17 +432,11 @@
         render();
     });
 
-    // (segment + eliminated come from the qualifyingSegment topic;
-    // currentLap from raceLaps; finished/overall-fastest from the server —
-    // so standings no longer needs sessionInfo.)
-
     messageBus.on('state:reset', () => {
         state.standingsOrder = [];
         state.driverData = {};
         state.timing = {};
-        // Per-driver caches that accumulate across messages MUST be wiped
-        // on state:reset so a backward seek doesn't leave stale data
-        // (lap counts, sector times, last-lap snapshot) hanging around.
+
         state.lapTimes = {};
         state.prevLap = {};
         state.sectorsCleared = {};
@@ -541,17 +450,18 @@
         state.qualifyingSegment = null;
         state.eliminated = new Set();
         driverPenalties = {};
+        driverModes = {};
+        if (_deferredSwapTimer != null) { clearTimeout(_deferredSwapTimer); _deferredSwapTimer = null; }
+        _swapUntil = 0;
         render();
     });
-
-    // ─── Render ───
 
     function emptySectorCells() {
         return '<span class="sector-time c-empty"></span>'.repeat(3);
     }
 
     function emptySegmentsHtml() {
-        const layout = (window.SEGMENT_LAYOUT || [9, 5, 10]);
+        const layout = (segmentLayout || [9, 5, 10]);
         let html = '';
         for (let si = 0; si < 3; si++) {
             if (si > 0) html += '<span class="seg-spacer"></span>';
@@ -562,10 +472,6 @@
         return html;
     }
 
-    // 16 × 14 chequered-flag SVG. Aspect ratio matches the scrubber
-    // flag emoji (= shorter than tall feels more like a real flag).
-    // 4 cols × 4 rows (= 4px × 3.5px cells, rounded to 4×3 visually).
-    // 16 × 12, 4 cols × 4 rows (cells 4 × 3), with a 0.5px border around it.
     const CHEQUERED_SVG = '<svg class="st-chequered-svg" width="16" height="12" viewBox="0 0 16 12">'
         + '<rect width="16" height="12" fill="white"/>'
         + '<rect x="0"  y="0" width="4" height="3" fill="black"/>'
@@ -580,11 +486,9 @@
         + '</svg>';
 
     function statusCell(num) {
-        // For race: pit in/out only.
-        // For practice/quali: lap classification (PUSH/COOL/OUT/IN/PIT/ABORT).
+
         let base;
-        // Chequered overrides everything (PIT/STOP/RET still get the
-        // chequered indicator because they took the flag THEN pitted).
+
         if (isFinished(num)) {
             base = { text: CHEQUERED_SVG, cls: 'st-chequered' };
             const stackHtml = renderPenaltyStack(num);
@@ -602,47 +506,32 @@
         } else {
             const lc = state.lapCls[num];
             if (lc && lc.status) {
-                // type ∈ PUSH / SLOW / OUT / PIT / STOP
+
                 const s = lc.status;
                 base = { text: s, cls: `st-${s.toLowerCase()}` };
             } else if (st === 'OUT') base = { text: 'OUT',  cls: 'st-out'  };
             else if (st === 'TRACK') base = { text: 'PUSH', cls: 'st-push' };
             else                     base = { text: '',     cls: ''        };
         }
-        // Penalty/flag stack (race + sprint): pull from the fiaStewards
-        // topic. Renders as a horizontal series of badges + flag icons.
-        // Falls back to the legacy single-indicator (penaltyText) when
-        // the stack is empty (= e.g. on session types that don't run
-        // FiaStewardsProcessor).
-        const d = state.driverData[num] || {};
+
         const stackHtml = renderPenaltyStack(num);
         if (stackHtml) {
             base.text = base.text ? `${base.text} ${stackHtml}` : stackHtml;
-        } else if (d.penaltyText) {
-            const pen = `<span class="status-flag flag-${d.penaltyClass}">${d.penaltyText}</span>`;
-            base.text = base.text ? `${base.text} ${pen}` : pen;
         }
         return base;
     }
 
-    // P1-delta colour bands. deltaMs = value − reference (>=0). `sector` uses the
-    // tighter sector thresholds (card cKNdwUoZ); otherwise the gap/best/last
-    // thresholds (card IeBKH1Xz). Returns a band-* class or null.
-    // (bandClass / parseSectorMs / fastestSectors removed — the client-derived
-    // Δ-to-fastest colour bands moved server-side. atcmh1cL)
-
     const BEST_LAP_COLOUR_CLASS = {
         purple: 'c-purple', blue: 'c-blue', green: 'c-green',
         yellow: 'c-yellow', orange: 'c-orange', red: 'c-red',
-        white: 'c-white',   // eliminated driver's best — full-opacity neutral
+        white: 'c-white',
     };
 
     function bestLapCell(num) {
         const e = state.driverData[num] || {};
         const t = state.timing[num] || {};
         const txt = e.bestLap || t.bestLapTime || '';
-        // Server-emitted best-lap colour (atcmh1cL): purple = fastest-overall
-        // holder, else Δ-to-fastest band. Client just applies the class.
+
         const cls = txt ? (BEST_LAP_COLOUR_CLASS[e.bestLapColour] || '') : 'c-empty';
         return `<span class="lap-time ${cls}">${txt || '--:--.---'}</span>`;
     }
@@ -651,48 +540,26 @@
         return '<span class="gap c-empty">--.---</span>';
     }
 
-    // (isSlowLapClass / lapTypeAt / isRetired removed — client-side suppression
-    // helpers. chooseLapForDisplay also gone earlier. Retired/finished/slow-lap
-    // blanking is a server decision, TBD. ybTVoVep)
-
     function lastLapCell(num) {
-        // (Retired + eliminated blanking removed — client renders the server's
-        // last-lap as-is; suppression moves server-side. ybTVoVep)
-        // Spec depends on session type:
-        //   - PRACTICE / QUALIFYING: show the actual lap time including
-        //     in-pit and out laps (card 81); cool-down (SLOW) falls back to
-        //     the previous fast lap so a cool lap doesn't read as pace.
-        //   - RACE: ALWAYS show the latest lap data including IN/OUT,
-        //     because every lap matters for race position + gap, and
-        //     IN/OUT laps still produce times the engineer cares about.
-        // Render the CURRENT last-lap directly — no prev-fast which-value
-        // selection, no STOP suppression (those move server-side). Race keeps the
-        // server-provided pace colour; quali/practice colour will come from the
-        // server too (atcmh1cL). (ybTVoVep / atcmh1cL)
+
         const cur = state.timing[num];
         const last = (cur && cur.lapTime) || '';
-        // Server-emitted pace class (race_pace for race, pq_pace for P/Q): vs the
-        // leader's lap in race, vs the fastest overall in P/Q; in/out white.
+
         const pc = (state.driverData[num] || {}).paceColour;
-        // "blank" = server suppression (retired/finished/eliminated, P/Q out/in/slow).
+
         if (pc === 'blank') {
             return `<span class="lap-time lap-last c-empty">--:--.---</span>`;
         }
         let cls = 'c-empty';
         if (last) {
-            // pace "white" (slow / out / no colour yet) → dimmed grey; else the band.
+
             cls = (!pc || pc === 'white') ? 'c-dim' : `c-${pc}`;
         }
         return `<span class="lap-time lap-last ${cls}">${last || '--:--.---'}</span>`;
     }
 
-    // (lastVsBestCell removed — unused dead code; its last-vs-best delta colour
-    // was client-derived. atcmh1cL)
-
     function sectorCells(num) {
-        // Render the CURRENT lap's sectors + apply the server-emitted per-sector
-        // colour (driverSectorColour): vs best-overall in P/Q, vs the leader's
-        // same-lap in race; in/out white. (atcmh1cL)
+
         const lap = state.timing[num];
         const sectors = (lap && lap.sectors) || [{}, {}, {}];
         const colours = (state.driverData[num] || {}).sectorColour || [];
@@ -703,32 +570,28 @@
         for (let i = 0; i < 3; i++) {
             let v, c, white = false;
             if (mode[i]) {
-                v = bestVals[i] || '';               // best-sector mode: driver's fastest S{i}
+                v = bestVals[i] || '';
                 c = bestCols[i];
             } else {
                 const s = sectors[i] || {};
                 v = s.value || '';
                 c = colours[i];
-                white = !!s.white;                   // slow / out / post-flag → dimmed
+                white = !!s.white;
             }
             let cls;
             if (!v) cls = 'c-empty';
             else if (white) cls = 'c-dim';
-            // P/Q out/in/stop sector colour is also "white" → dimmed grey.
+
             else cls = c === 'white' ? 'c-dim' : (c ? `c-${c}` : '');
             out.push(`<span class="sector-time ${cls}">${v || '--.---'}</span>`);
         }
-        return out;   // [S1, S2, S3] — gaps between them are grid spacer tracks
+        return out;
     }
 
     function segmentBarsCell(num) {
-        // (Retired/finished blanking + slow-lap uncolour removed — client renders
-        // the server's segment data as-is; suppression moves server-side. ybTVoVep)
         const t = state.timing[num] || {};
         let sectors = t.sectors || [];
-        // Race-mode merge: same as sectorCells — fall back to the
-        // previous lap's segment list per-slot so S2/S3 mini-sector
-        // bars don't blank out at every new-lap reset.
+
         if (IS_RACE) {
             const prevAny = state.prevLap[num];
             if (prevAny && prevAny.sectors) {
@@ -739,7 +602,7 @@
                 });
             }
         }
-        const layout = (window.SEGMENT_LAYOUT || [9, 5, 10]);
+        const layout = (segmentLayout || [9, 5, 10]);
         let html = '';
         for (let si = 0; si < 3; si++) {
             if (si > 0) html += '<span class="seg-spacer"></span>';
@@ -759,14 +622,12 @@
         if (!stints || !stints.length) return '';
         const t = state.timing[num] || {};
         const curLap = t.lap || 0;
-        // Newest first; render ALL stints. The .tyres column is a fixed-width window
-        // that scrolls horizontally (no scrollbar) so past sets can be reached.
+
         const slice = stints.slice().reverse();
         return slice.map((stint, i) => {
             if (!stint || !stint.compound) return '';
             const laps = tyreLaps(stint, curLap);
-            // Current stint (newest, index 0) vs past stints — separate classes so
-            // each can be styled independently (size / emphasis / opacity).
+
             const role = i === 0 ? 'tyre-stint-current' : 'tyre-stint-past';
             return `<span class="tyre-stint ${role}">` +
                 `<img class="tyre-stint-icon" src="${getTyreSvg(stint.compound, stint.new)}" alt="${stint.compound}">` +
@@ -776,28 +637,25 @@
     }
 
     function predictionCell(num) {
-        // Render only — lap_prediction (server, P/Q) computes everything. Payload:
-        // { lap, projectedMs, improving, predictedPos, posColour }. On a PUSH lap shows the
-        // PROJECTED lap time (to 0.1 s) + predicted position, both coloured by the band the
-        // projected time earns when improving, WHITE when not. (card Z4PfDRry)
+
         const p = state.prediction[num];
-        // On 'lapEnd' clear the forecast (the driver's actual lap time takes over). (user 2026-07-15)
+
         if (!p || p.status === 'lapEnd' || (p.projectedMs == null && p.predictedPos == null)) return '<span class="pred"></span>';
         const col = p.posColour ? ` c-${p.posColour}` : '';
         const projHtml = p.projectedMs != null
-            ? `<span class="pred-proj${col}">${formatLapTimeOneDecimal(p.projectedMs)}</span>`
-            : `<span class="pred-proj${col}">-:--.-</span>`;   // no reference yet → placeholder
+            ? `<span class="pred-proj${col}">${formatLapTimeTwoDecimals(p.projectedMs)}</span>`
+            : `<span class="pred-proj${col}">-:--.--</span>`;
         const posHtml = p.predictedPos != null
             ? `<span class="pred-pos${col}">P${p.predictedPos}</span>` : '';
         return `<span class="pred">${projHtml}${posHtml}</span>`;
     }
 
-    function formatLapTimeOneDecimal(ms) {
+    function formatLapTimeTwoDecimals(ms) {
         if (!ms) return '';
-        const totalSec = ms / 1000;
-        const min = Math.floor(totalSec / 60);
-        const sec = totalSec - min * 60;
-        const secStr = sec < 10 ? `0${sec.toFixed(1)}` : sec.toFixed(1);
+        const cs = Math.round(ms / 10);
+        const min = Math.floor(cs / 6000);
+        const sec = (cs % 6000) / 100;
+        const secStr = sec < 10 ? `0${sec.toFixed(2)}` : sec.toFixed(2);
         return `${min}:${secStr}`;
     }
 
@@ -805,23 +663,20 @@
         const e = state.driverData[num] || {};
         const txt = e.gap || '';
         if (!txt) return '<span class="gap c-empty">+-.---</span>';
-        // Eliminated (quali): gap is the frozen bubble gap, shown full white.
+
         if (state.eliminated && state.eliminated.has(num)) {
             return `<span class="gap c-white">${txt}</span>`;
         }
-        // Elimination zone → red (red is reserved for the zone only).
+
         if (e.gapIsRed) return `<span class="gap c-red">${txt}</span>`;
-        // P/Q + practice: server-emitted Δ-to-P1 band (blue/green/yellow/orange;
-        // red is reserved for the elimination zone above). atcmh1cL.
+
         const band = e.gapBand ? ` c-${e.gapBand}` : '';
         return `<span class="gap${band}">${txt}</span>`;
     }
 
     function lapCountCell(num) {
         const t = state.timing[num] || {};
-        // Lap count = the authoritative NoL-based current lap (driverLaps.currentLap,
-        // stored as t.lap). (laps-down colour was client-derived → removed; the
-        // server will emit the lap-counter colour. atcmh1cL)
+
         const n = t.lap || 0;
         return `<span class="lap-count">${n || '0'}</span>`;
     }
@@ -829,20 +684,17 @@
     function gapOrLapForRaceP1(num, position) {
         const e = state.driverData[num] || {};
         if (position === 1) {
-            // Leader's lap comes from the timing feed (driverGap = "LAP N") — the official
-            // source — not the raceLaps counter. (per SME 2026-07-12)
+
             return `<span class="gap p1-lap">${e.gap || ''}</span>`;
         }
-        // 7-colour lap-over-lap trend (server-computed): purple/blue/green (catching)
-        // white (flat) yellow/orange/red (dropping back). (t46cHyov)
+
         const t = e.gapTrend ? ` c-${e.gapTrend}` : '';
         return `<span class="gap${t}">${e.gap || ''}</span>`;
     }
 
     function intervalCell(num) {
         const e = state.driverData[num] || {};
-        // 7-colour battle trend (server-computed): closing green→blue→purple,
-        // opening (any band) yellow, white out of range. (t46cHyov)
+
         const t = e.intTrend ? ` c-${e.intTrend}` : '';
         return `<span class="interval${t}">${e.interval || ''}</span>`;
     }
@@ -851,21 +703,14 @@
         const drv = ensureDriver(num);
         const elim = state.eliminated.has(num);
         const cls = ['driver-row'];
-        // Position 1 (= P1) gets its own class so the lap-time cells
-        // can be styled purple in P/Q via CSS without needing to know
-        // the "overall best" tracking (= which can drift on retroactive
-        // reclass / restore-on-seek). idx is the 0-based render index.
+
         if (idx === 0) cls.push('p1');
         if (elim) cls.push('knocked-out');
         if (isDriverDSQ(num)) cls.push('dsq');
 
-        // Columns are joined by col-spacers whose WIDTH comes from the grid template
-        // (base unit 3px: 1u/2u/3u = 3/6/9px). Row order + per-column spacing are the
-        // grid tracks in standings.css — the two MUST stay in sync (content track,
-        // spacer track, content track, …). Start block: rank·colour·TLA·number·status.
         const style = `style="--team-color:${drv.color}"`;
         const stt = statusCell(num);
-        const sec = sectorCells(num);                    // [S1, S2, S3]
+        const sec = sectorCells(num);
         const idStart = [
             `<span class="rank">${idx + 1}</span>`,
             `<span class="driver-color" ${style}></span>`,
@@ -873,7 +718,7 @@
             `<span class="driver-num">${num}</span>`,
             `<span class="status ${stt.cls}">${stt.text}</span>`,
         ];
-        // End block MIRRORED (reversed): TLA · colour · rank. No car number here.
+
         const idEnd = [
             `<span class="driver-tla driver-tla-end">${drv.tla}</span>`,
             `<span class="driver-color driver-color-end" ${style}></span>`,
@@ -895,18 +740,11 @@
                    sec[0], sec[1], sec[2], mini,
                    `<span class="tyres">${tyreCell(num)}</span>`, laps];
         }
-        // Join columns with spacer spans; each spacer's WIDTH is a gap track in the
-        // grid template (content track, gap track, …). Tune gaps in CSS; the spans
-        // are static. Row = width:max-content, so growing a gap grows the row.
+
         const cols = idStart.concat(mid, idEnd).join('<span class="col-spacer"></span>');
         return `<div class="${cls.join(' ')}" data-driver="${num}">${cols}</div>`;
     }
 
-    // Header — column count must match the row's grid template for that
-    // session type (see standings.css). Driver-identification cells get
-    // no header text (rank/colour/tla/status are self-explanatory).
-    // One sector's header cell: a current↔best toggle (S{n} / BS{n}). Defaults to
-    // current; the active button is white, the other grey (shared .tile-btn style).
     function sectorHeaderCell(i) {
         const best = (state.sectorMode || [])[i];
         return '<span class="sec-toggle">' +
@@ -916,12 +754,10 @@
     }
 
     function buildHeader() {
-        // Mirrors buildRow's parts exactly (same order + count) — the grid interleaves
-        // a spacer track after each. Identifier cells carry no label; "Driver" sits
-        // over the TLA. Sector headers are the current↔best toggles.
+
         const e = '<span></span>';
-        const idStart = [e, e, '<span>Driver</span>', e, e];   // rank·color·TLA·num·status
-        const idEnd = [e, e, e];                               // tla·color·rank
+        const idStart = [e, e, '<span>Driver</span>', e, e];
+        const idEnd = [e, e, e];
         const sec = [sectorHeaderCell(0), sectorHeaderCell(1), sectorHeaderCell(2)];
         const mini = '<span>Mini-sectors</span>';
         const laps = '<span>Laps</span>';
@@ -941,14 +777,6 @@
         return '<div class="driver-header">' + cells + '</div>';
     }
 
-    // ─── Tooltip ───
-    // The standings re-render wholesale (container.innerHTML) on every
-    // update, which destroys the element being hovered and cancels a
-    // native `title` tooltip mid-hover (#6). Use one persistent tooltip
-    // element on <body> plus a cursor-position-driven tracker, re-asserted
-    // after each render so a row rebuilt under a stationary cursor keeps
-    // its tooltip. `pointer-events: none` on the tooltip keeps it out of
-    // elementFromPoint.
     let _tooltipEl = null;
     let _mouseX = 0, _mouseY = 0, _mouseInside = false;
 
@@ -971,8 +799,7 @@
         if (!text) { tip.style.display = 'none'; return; }
         tip.textContent = text;
         tip.style.display = 'block';
-        // Offset from the cursor, clamped to the viewport. clientX/Y pair
-        // with position: fixed (viewport-relative).
+
         const pad = 12;
         const r = tip.getBoundingClientRect();
         let x = _mouseX + pad;
@@ -986,8 +813,7 @@
     function _setupTooltip(container) {
         if (container._stTooltipBound) return;
         container._stTooltipBound = true;
-        // Per-sector header toggle (S{n} ↔ BS{n}). Delegated so it survives the
-        // wholesale re-render; each sector toggles current↔best independently.
+
         container.addEventListener('click', (e) => {
             const btn = e.target.closest('.tile-btn[data-sec]');
             if (btn) {
@@ -1010,13 +836,71 @@
         });
     }
 
-    // The row data is assembled from ~12 per-driver topics, each firing for 20 cars
-    // many times a second — rendering on every one floods the main thread (whole-
-    // table innerHTML rebuild). The shared scheduler coalesces all updates within a
-    // frame into a single render, and during a restore/seek holds them until
-    // state:restore-done so the table paints once, not per streamed topic. (SOJffVd3)
+    const MOVE_MS = 800;
+    let _swapUntil = 0;
+    let _deferredSwapTimer = null;
+
     function render() {
+        if (!messageBus.restoring && Date.now() < _swapUntil) {
+            if (_deferredSwapTimer == null) {
+                _deferredSwapTimer = setTimeout(() => {
+                    _deferredSwapTimer = null;
+                    _swapUntil = 0;
+                    messageBus.scheduleRender('standings', renderNow);
+                }, _swapUntil - Date.now());
+            }
+            return;
+        }
         messageBus.scheduleRender('standings', renderNow);
+    }
+
+    function patchElement(el, html) {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = html;
+        const newRoot = tmp.firstElementChild;
+        if (!newRoot) return;
+        patchNode(el, newRoot);
+    }
+
+    function syncAttributes(oldEl, newEl) {
+        const oldAttrs = oldEl.attributes;
+        for (let i = oldAttrs.length - 1; i >= 0; i--) {
+            const name = oldAttrs[i].name;
+            if (!newEl.hasAttribute(name)) oldEl.removeAttribute(name);
+        }
+        const newAttrs = newEl.attributes;
+        for (let i = 0; i < newAttrs.length; i++) {
+            const { name, value } = newAttrs[i];
+            if (oldEl.getAttribute(name) !== value) oldEl.setAttribute(name, value);
+        }
+    }
+
+    function patchNode(oldNode, newNode) {
+        syncAttributes(oldNode, newNode);
+        const oldChildren = Array.from(oldNode.childNodes);
+        const newChildren = Array.from(newNode.childNodes);
+        const max = Math.max(oldChildren.length, newChildren.length);
+        for (let i = 0; i < max; i++) {
+            const oc = oldChildren[i];
+            const nc = newChildren[i];
+            if (nc === undefined) {
+                oldNode.removeChild(oc);
+                continue;
+            }
+            if (oc === undefined) {
+                oldNode.appendChild(nc.cloneNode(true));
+                continue;
+            }
+            if (oc.nodeType !== nc.nodeType || oc.nodeName !== nc.nodeName) {
+                oldNode.replaceChild(nc.cloneNode(true), oc);
+                continue;
+            }
+            if (nc.nodeType === Node.TEXT_NODE) {
+                if (oc.textContent !== nc.textContent) oc.textContent = nc.textContent;
+            } else if (nc.nodeType === Node.ELEMENT_NODE) {
+                patchNode(oc, nc);
+            }
+        }
     }
 
     function renderNow() {
@@ -1033,15 +917,38 @@
         }
 
         container.classList.add(`standings-${SESSION_TYPE}`);
-        container.innerHTML = buildHeader() +
-            order.map((num, i) => buildRow(num, i)).join('');
 
-        // Bind hover tracking once; re-assert the tooltip in case a row
-        // was rebuilt under a stationary cursor.
+        const headerEl = typeof container.querySelector === 'function'
+            ? container.querySelector(':scope > .driver-header')
+            : null;
+        const rowEls = typeof container.querySelectorAll === 'function'
+            ? Array.from(container.querySelectorAll(':scope > .driver-row'))
+            : [];
+
+        const sameOrder = !!headerEl
+            && rowEls.length === order.length
+            && rowEls.every((el, i) => el.getAttribute('data-driver') === order[i]);
+
+        if (!sameOrder) {
+            const prevRects = window.PositionSwap
+                ? window.PositionSwap.captureRects(container, '.driver-row', 'data-driver')
+                : [];
+            container.innerHTML = buildHeader() +
+                order.map((num, i) => buildRow(num, i)).join('');
+            if (window.PositionSwap) {
+                const moves = window.PositionSwap.play(
+                    container, '.driver-row', 'data-driver', prevRects, { moveMs: MOVE_MS });
+                _swapUntil = window.PositionSwap.swapUntil(moves, MOVE_MS, Date.now());
+            }
+        } else {
+            patchElement(headerEl, buildHeader());
+            for (let i = 0; i < order.length; i++) {
+                patchElement(rowEls[i], buildRow(order[i], i));
+            }
+        }
+
         _setupTooltip(container);
         _updateTooltip();
     }
 
-    // (Mini-sector layout is derived from driverMiniSectors array lengths in
-    // its handler — the standalone segmentLayout topic is gone.)
 })();

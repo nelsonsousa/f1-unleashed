@@ -1,8 +1,4 @@
-"""WB-9 batch 1 — BestSectorProcessor: each driver's fastest S1/S2/S3 (a
-wildcard subscriber to `driverSectors:{num}`) plus its band colour vs the
-session-best sector; when the session best moves, the whole field is
-recoloured.
-"""
+"""Wb9 best sector processor."""
 import unittest
 from datetime import datetime, timezone
 
@@ -11,7 +7,7 @@ from app.processing.processors.best_sector_processor import BestSectorProcessor
 
 
 def _sectors(*values):
-    """Build a driverSectors:{num} payload from raw value strings (or None)."""
+    """Sectors."""
     return [{"value": v} if v is not None else {"value": None} for v in values]
 
 
@@ -39,8 +35,7 @@ class BestSectorProcessorTests(unittest.TestCase):
         bus, vals, colours = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("driverSectors:44", _sectors("25.108", "30.222", "20.001"), ct)
-        bus.emit("driverSectors:1", _sectors("24.900", "30.222", "21.000"), ct)  # S1 faster
-        # Driver 1 takes purple S1; driver 44's S1 must be recoloured off purple.
+        bus.emit("driverSectors:1", _sectors("24.900", "30.222", "21.000"), ct)
         self.assertEqual(colours["1"][-1][0], "purple")
         self.assertNotEqual(colours["44"][-1][0], "purple")
 
@@ -48,7 +43,7 @@ class BestSectorProcessorTests(unittest.TestCase):
         bus, vals, colours = self._make()
         ct = datetime(2026, 7, 18, 10, 0, tzinfo=timezone.utc)
         bus.emit("driverSectors:44", _sectors("25.108", "30.222", "20.001"), ct)
-        bus.emit("driverSectors:44", _sectors("26.000", "31.000", "21.000"), ct)  # slower
+        bus.emit("driverSectors:44", _sectors("26.000", "31.000", "21.000"), ct)
         self.assertEqual(len(vals["44"]), 1, "a slower sector must not update the personal best")
 
     def test_unparseable_value_is_ignored(self):

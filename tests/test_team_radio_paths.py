@@ -1,6 +1,3 @@
-"""B01 [P3] — clip_dest must keep every team-radio download under the session
-cache dir; reject feed-supplied '..' paths (write-side traversal).
-"""
 import tempfile
 import unittest
 from pathlib import Path

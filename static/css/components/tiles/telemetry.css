@@ -1,12 +1,10 @@
-/* Telemetry Tile */
+
 
 .telemetry-header {
     display: flex;
     align-items: center;
 }
 
-/* View switcher (Dashboard / Telemetry) — old-school tabs: top/left/right border, darker inactive,
-   lighter active, the baseline runs under the strip but is broken under the active tab. */
 .telemetry-view-toggle {
     display: inline-flex;
     gap: 3px;
@@ -18,7 +16,7 @@
     border-radius: 5px 5px 0 0;
     color: var(--text-secondary);
     padding: 4px 11px 5px;
-    margin-bottom: -1px;   /* overlap the strip baseline */
+    margin-bottom: -1px;
 }
 .telemetry-view-toggle .tile-btn:hover {
     background: rgba(255, 255, 255, 0.09);
@@ -28,36 +26,43 @@
 .telemetry-view-toggle .tile-btn.active {
     background: rgba(255, 255, 255, 0.15);
     color: var(--text-primary);
-    border-bottom-color: transparent;   /* break the baseline under the active tab */
+    border-bottom-color: transparent;
 }
 
 .telemetry-channels {
     display: flex;
     gap: 4px;
-    margin-left: auto;   /* 3 header groups (Q parts / channels / modes) spread evenly */
+    margin-left: auto;
 }
 
-.telemetry-channel {
+.telemetry-channel,
+.telemetry-header .telemetry-driver-toggle-all {
     background: transparent;
     border: 1px solid var(--text-primary);
     color: var(--text-primary);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     padding: 2px 8px;
     border-radius: 3px;
     cursor: pointer;
     transition: background 0.15s, color 0.15s;
 }
 
-.telemetry-channel.active {
+.telemetry-channel.active,
+.telemetry-header .telemetry-driver-toggle-all.active {
     background: var(--text-secondary);
     color: var(--bg-primary);
     border-color: var(--text-secondary);
 }
 
-.telemetry-channel:hover:not(.active) {
+.telemetry-channel:hover:not(.active),
+.telemetry-header .telemetry-driver-toggle-all:hover:not(.active) {
     background: rgba(255, 255, 255, 0.08);
+}
+
+.telemetry-header .telemetry-driver-toggle-all {
+    margin: 0 6px;
 }
 
 .telemetry-modes {
@@ -70,9 +75,9 @@
     background: transparent;
     border: 1px solid var(--text-primary);
     color: var(--text-primary);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     padding: 2px 8px;
     border-radius: 3px;
     cursor: pointer;
@@ -89,13 +94,10 @@
     background: rgba(255, 255, 255, 0.08);
 }
 
-/* Qualifying lap-part buttons: three always-visible Q1/Q2/Q3 (or SQ1-3), styled like the
-   channel/mode controls; a part that hasn't started yet is disabled. Divider separates them
-   from the channel buttons. */
 .telemetry-part-tabs {
     display: flex;
     gap: 4px;
-    margin-left: 20px;   /* just some space after the view tabs; groups spread via auto-margins */
+    margin-left: 20px;
 }
 
 .telemetry-part-tabs.hidden {
@@ -106,9 +108,9 @@
     background: transparent;
     border: 1px solid var(--text-primary);
     color: var(--text-primary);
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     padding: 2px 8px;
     border-radius: 3px;
     cursor: pointer;
@@ -167,14 +169,8 @@
     width: 100%;
 }
 
-/* Side panel — driver lap-list table on the LEFT of the chart. A
- * single scrolling parent with a CSS-grid row per driver. Each driver
- * shares the same `grid-template-columns` so lap N lines up
- * vertically across every driver. The TLA column is sticky on the
- * left, behaving like a frozen first column. */
 .telemetry-side {
     flex: 0 0 auto;
-    /* One scroll container drives every driver row in unison. */
     overflow: auto;
     scrollbar-width: thin;
     border-right: 1px solid var(--border);
@@ -186,20 +182,14 @@
 .telemetry-side::-webkit-scrollbar { width: 6px; height: 6px; }
 .telemetry-side::-webkit-scrollbar-thumb { background: #333; border-radius: 3px; }
 
-/* Inner list — width is determined by its grid contents. */
 .telemetry-driver-list {
     display: flex;
     flex-direction: column;
     width: max-content;
     min-width: 100%;
-    min-height: 100%;   /* rows distribute to fill the panel height */
+    min-height: 100%;
 }
 
-/* Each driver row is a grid: [tla] min-content, then one 22px column
- * per lap. `min-content` (not `auto`) pins the TLA col to its actual
- * width — otherwise, when the grid is narrower than the side panel,
- * `auto` would absorb the free space and push lap pills to the right
- * edge instead of flush against the TLA. */
 .telemetry-side .telemetry-driver-entry {
     display: grid;
     grid-template-columns: [tla] min-content repeat(var(--max-lap, 1), 22px);
@@ -208,11 +198,10 @@
     padding: 0;
     border-bottom: 1px solid rgba(255, 255, 255, 0.04);
     min-height: 18px;
-    flex: 1 1 0;   /* grow so rows share the panel height evenly */
+    flex: 1 1 0;
     justify-content: start;
 }
 
-/* Sticky frozen first column: swatch + TLA. */
 .telemetry-side .telemetry-driver-row {
     grid-column: tla;
     display: inline-flex;
@@ -227,10 +216,8 @@
     border-right: 1px solid var(--border);
 }
 
-/* Driver select chip — dashboard-button style: SELECTED (shown on the chart) = filled team colour +
-   contrast ink; UNSELECTED (.hidden) = transparent + team-colour text/border. (card) */
 .telemetry-side .telemetry-driver-tla {
-    font-family: 'Monaco', 'Consolas', monospace; font-weight: 700; font-size: 12px;
+    font-family: var(--font-mono); font-weight: var(--fw-bold); font-size: 12px;
     line-height: 14.5px; padding: 0 4px; border-radius: 3px;
     background: var(--swatch-color); color: var(--swatch-ink, #0b0d10); border: 1px solid var(--swatch-color);
 }
@@ -238,53 +225,44 @@
     background: transparent; color: var(--swatch-color);
 }
 
-/* Lap pills sit in their explicit grid-column = lap+1, set inline. */
 .telemetry-side .telemetry-lap-pill {
     text-align: center;
     justify-self: center;
     min-width: 18px;
 }
 
-/* Empty placeholder for a lap a driver doesn't have — keeps column N
- * the same across every row. Renders nothing but occupies its slot. */
 .telemetry-side .telemetry-lap-empty {
-    /* visible width comes from the grid column; no content needed. */
     display: block;
 }
 
 .telemetry-lap-pill {
     box-sizing: border-box;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     line-height: 14.5px;
     padding: 1px 4px;
     border-radius: 2px;
     cursor: pointer;
-    /* dashboard-button treatment (much smaller): transparent fill + coloured border/text when
-       unselected. The pill's semantic colour drives all three via --pill. */
     background: transparent;
     color: var(--pill, #fff);
     border: 1px solid var(--pill, #fff);
 }
 
-/* Classification colours per spec set --pill (border + text; the fill when selected). */
-.telemetry-lap-pill.lap-push    { --pill: #00ff88; }   /* P/Q push or long; Race green-flag */
-.telemetry-lap-pill.lap-long    { --pill: #00ff88; }   /* (same as push per SME 2026-06-01) */
-.telemetry-lap-pill.lap-sc      { --pill: #ffd700; }   /* SC affected (Race) */
-.telemetry-lap-pill.lap-vsc     { --pill: #ffd700; }   /* VSC affected (Race) */
-.telemetry-lap-pill.lap-cool    { --pill: #ffffff; }   /* cool / abort */
-.telemetry-lap-pill.lap-skip    { --pill: var(--text-secondary); }   /* IN / OUT / PIT */
+.telemetry-lap-pill.lap-push    { --pill: #00ff88; }
+.telemetry-lap-pill.lap-long    { --pill: #00ff88; }
+.telemetry-lap-pill.lap-sc      { --pill: #ffd700; }
+.telemetry-lap-pill.lap-vsc     { --pill: #ffd700; }
+.telemetry-lap-pill.lap-cool    { --pill: #ffffff; }
+.telemetry-lap-pill.lap-skip    { --pill: var(--text-secondary); }
 .telemetry-lap-pill.lap-no-data { --pill: #888888; border-style: dashed; }
 .telemetry-lap-pill.lap-unknown { --pill: #ffffff; }
-/* Driver's own fastest lap — purple (placed last so its --pill wins over the type colour above). */
-.telemetry-lap-pill.lap-purple  { --pill: #c77dff; font-weight: 700; }
+.telemetry-lap-pill.lap-purple  { --pill: #c77dff; font-weight: var(--fw-bold); }
 
-/* Q1/Q2/Q3 section divider in the lap-list (qualifying only). */
 .telemetry-lap-divider {
     flex-shrink: 0;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 10px;
-    font-weight: 700;
+    font-weight: var(--fw-bold);
     color: var(--text-muted);
     padding: 0 4px;
     border-left: 1px solid var(--border);
@@ -293,7 +271,6 @@
     align-items: center;
 }
 
-/* selected: filled with the pill's colour + dark contrast text (no outline marker). */
 .telemetry-lap-pill.selected {
     background: var(--pill, #fff);
     color: #0b0d10;
@@ -304,10 +281,6 @@
     background: rgba(255, 255, 255, 0.10);
 }
 
-/* Selection legend — bottom-right overlay over the chart, listing
- * each currently-selected lap with its team-coloured marker (solid for
- * 1st car of team, checkered for 2nd via .second), driver TLA, lap
- * number, lap time, and an (x) remove button. */
 .telemetry-legend {
     position: absolute;
     bottom: 36px;
@@ -333,7 +306,7 @@
     grid-template-columns: 10px auto auto 1fr auto;
     align-items: center;
     gap: 6px;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     white-space: nowrap;
 }
@@ -344,12 +317,12 @@
 }
 
 .telemetry-legend-tla {
-    font-weight: 700;
+    font-weight: var(--fw-bold);
 }
 
 .telemetry-legend-lap {
     color: var(--text-primary);
-    font-weight: 600;
+    font-weight: var(--fw-bold);
 }
 
 .telemetry-legend-time {
@@ -387,8 +360,6 @@
     flex-shrink: 0;
 }
 
-/* unselected drivers are shown by the outlined TLA chip, not by dimming (card) */
-
 .telemetry-driver-swatch {
     width: 6px;
     height: 14px;
@@ -405,17 +376,13 @@
 }
 
 .telemetry-driver-tla {
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12.5px;
-    font-weight: 600;
+    font-weight: var(--fw-bold);
     color: var(--text-secondary);
 }
 
-/* X-axis area for corner numbers */
 .telemetry-x-axis {
-    /* Two stacked rows of corner labels — row 0 (close to plot) and
-     * row 1 above it. JS bumps labels to row 1 when they would
-     * otherwise overlap their neighbour on the same row. */
     height: 30px;
     flex-shrink: 0;
     border-top: 1px solid var(--border);
@@ -424,8 +391,9 @@
 }
 
 .telemetry-x-axis .corner-label {
+    display: block;
     position: absolute;
-    font-family: 'Monaco', 'Consolas', monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
     color: rgba(255, 213, 0, 0.5);
     transform: translateX(-50%);
@@ -445,7 +413,6 @@
     font-size: 11px;
 }
 
-/* Zoom cursor */
 .telemetry-charts.zoomed {
     cursor: grab;
 }
@@ -453,35 +420,3 @@
 .telemetry-charts.zoomed:active {
     cursor: grabbing;
 }
-
-/* Position-data warning — bottom-centre of the chart, just above the x-axis.
- * Yellow = GPS or telemetry feed down (position estimated); red = both down. */
-.telemetry-chart .pos-warning {
-    position: absolute;
-    bottom: 6px;
-    left: 50%;
-    transform: translateX(-50%);
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    max-width: 94%;
-    padding: 5px 11px;
-    border-radius: 6px;
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1.2;
-    z-index: 12;
-    pointer-events: none;
-    background: rgba(255, 215, 0, 0.15);
-    color: var(--yellow, #ffd700);
-    border: 1px solid var(--yellow, #ffd700);
-}
-.telemetry-chart .pos-warning[hidden] { display: none; }
-.telemetry-chart .pos-warning.red {
-    background: rgba(225, 6, 0, 0.18);
-    color: var(--c-red, #ff5555);
-    border-color: var(--c-red, #ff5555);
-}
-.telemetry-chart .pos-warning-icon { width: 20px; height: 20px; flex-shrink: 0; }
-.telemetry-chart .pos-warning-tri { fill: currentColor; }
-.telemetry-chart .pos-warning-excl { fill: #12121a; }
